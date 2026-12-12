@@ -24,10 +24,22 @@ TEMPLATE_XLSX = ROOT / "data" / "test-grq.xlsx"
 HVA_PAARS = "#25167A"
 HVA_GRIJS = "#808080"
 
+
+def is_dark() -> bool:
+    try:
+        return st.context.theme.type == "dark"
+    except Exception:
+        return False
+
 st.set_page_config(page_title="GRQ Route Database | HvA", page_icon=str(ASSETS / "hva-logo-paars.png"),
                    layout="wide")
 
 # ---------- huisstijl ----------
+
+DARK = is_dark()
+CHART = "#A99BFF" if DARK else HVA_PAARS
+LINE_PALETTE = (["#A99BFF", "#6FD3C1", "#F2B36F", "#E58FB5", "#C9C5DD"] if DARK
+                else [HVA_PAARS, "#7A6FC0", HVA_GRIJS, "#B9B3E0", "#3D3D3D"])
 
 st.markdown(f"""
 <style>
@@ -36,13 +48,14 @@ html, body, [class*="st-"], .stMarkdown, button, input, textarea {{
     font-family: 'Open Sans', Arial, sans-serif !important;
 }}
 .material-symbols-rounded, [data-testid="stIconMaterial"] {{ font-family: 'Material Symbols Rounded' !important; }}
-h1, h2, h3 {{ color: {HVA_PAARS}; font-weight: 700; letter-spacing: -0.01em; }}
+h1, h2, h3 {{ color: light-dark({HVA_PAARS}, #CFC8FF); font-weight: 700; letter-spacing: -0.01em; }}
 [data-testid="stSidebarUserContent"] {{ padding-top: 1.5rem; }}
 .block-container {{ padding-top: 2rem; padding-bottom: 5rem; }}
 
 .hva-banner {{
     position: relative; overflow: hidden;
     background: {HVA_PAARS}; color: #fff;
+    border: 1px solid light-dark({HVA_PAARS}, #3A2F86);
     padding: 1.6rem 2rem; margin-bottom: 1.5rem;
 }}
 .hva-banner h1 {{ color: #fff; margin: 0; padding: 0; font-size: 2rem; }}
@@ -57,19 +70,19 @@ h1, h2, h3 {{ color: {HVA_PAARS}; font-weight: 700; letter-spacing: -0.01em; }}
 }}
 
 [data-testid="stMetric"] {{
-    background: #F4F3F9; border-left: 4px solid {HVA_PAARS}; padding: .8rem 1rem;
+    background: light-dark(#F4F3F9, #1E1844); border-left: 4px solid light-dark({HVA_PAARS}, #A99BFF); padding: .8rem 1rem;
 }}
-[data-testid="stMetricLabel"] p {{ color: #444; font-weight: 600; }}
-[data-testid="stMetricValue"] {{ color: {HVA_PAARS}; }}
+[data-testid="stMetricLabel"] p {{ color: light-dark(#444, #C9C5DD); font-weight: 600; }}
+[data-testid="stMetricValue"] {{ color: light-dark({HVA_PAARS}, #CFC8FF); }}
 
-.stTabs [aria-selected="true"] {{ color: {HVA_PAARS}; }}
+.stTabs [aria-selected="true"] {{ color: light-dark({HVA_PAARS}, #CFC8FF); }}
 
 .jr-footer {{
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 999;
-    background: #fff; border-top: 1px solid #E3E1EE;
-    text-align: center; padding: .5rem; font-size: .85rem; color: {HVA_GRIJS};
+    background: light-dark(#fff, #110D26); border-top: 1px solid light-dark(#E3E1EE, #2E2760);
+    text-align: center; padding: .5rem; font-size: .85rem; color: light-dark({HVA_GRIJS}, #A39FBF);
 }}
-.jr-footer b {{ color: {HVA_PAARS}; font-weight: 700; }}
+.jr-footer b {{ color: light-dark({HVA_PAARS}, #CFC8FF); font-weight: 700; }}
 </style>
 <div class="jr-footer">by <b>JR Aviation Solutions</b></div>
 """, unsafe_allow_html=True)
@@ -189,7 +202,7 @@ def get_scores(data: dict) -> pd.DataFrame:
                           data["weighted_connectivity"], data["airport_choice"])
 
 
-SCORE_COLORS = [HVA_PAARS, "#7A6FC0", "#B9B3E0"]
+SCORE_COLORS = ["#A99BFF", "#6E5FD0", "#3B2F8A"] if DARK else [HVA_PAARS, "#7A6FC0", "#B9B3E0"]
 SCORE_LABELS = {"route": "Route", "city": "City", "pax_type": "PAX Type", "carriers": "Carrier(s)",
                 "score": "Score", "demand": "Demand (0-100)", "connectivity": "Connectivity (0-100)",
                 "headroom": "Headroom (0-100)", "catchment_pax": "PAX from catchment",
@@ -214,6 +227,7 @@ st.sidebar.markdown("### Navigatie")
 page = st.sidebar.radio("Pagina", ["Overzicht", "Route Potential Score", "Tabellen", "SQL-query", "Export"],
                         label_visibility="collapsed")
 editable = can_edit()
+st.sidebar.caption("Licht of donker: menu ⋮ rechtsboven › Settings › Theme")
 
 # Verslag van de laatste upload
 rep = st.session_state.get("report")
@@ -258,7 +272,7 @@ if page == "Overzicht":
         st.subheader("Geschatte bezettingsgraad")
         lf = data["estimated_loadfactors"].dropna(subset=["route"])
         if len(lf):
-            st.bar_chart(lf.set_index("route")[["slf_pct"]], y_label="SLF %", x_label="", color=HVA_PAARS)
+            st.bar_chart(lf.set_index("route")[["slf_pct"]], y_label="SLF %", x_label="", color=CHART)
         else:
             st.caption("Geen gegevens.")
     with right:
@@ -266,7 +280,7 @@ if page == "Overzicht":
         rc = data["route_competitors"].dropna(subset=["routing", "pax_from_catchment"])
         if len(rc):
             rc = rc.nlargest(10, "pax_from_catchment").set_index("routing")[["pax_from_catchment"]]
-            st.bar_chart(rc, horizontal=True, x_label="", y_label="PAX", color=HVA_PAARS)
+            st.bar_chart(rc, horizontal=True, x_label="", y_label="PAX", color=CHART)
         else:
             st.caption("Geen gegevens.")
 
@@ -279,9 +293,8 @@ if page == "Overzicht":
         pivot = wc.pivot_table(index="day_outbound", columns="serie", values="transfer_potential")
         pivot = pivot.reindex([d for d in days if d in pivot.index] +
                               [d for d in pivot.index if d not in days])
-        palette = [HVA_PAARS, "#7A6FC0", HVA_GRIJS, "#B9B3E0", "#3D3D3D"]
         st.line_chart(pivot, y_label="Transfer potential", x_label="",
-                      color=palette[: len(pivot.columns)])
+                      color=LINE_PALETTE[: len(pivot.columns)])
     else:
         st.caption("Geen gegevens.")
 

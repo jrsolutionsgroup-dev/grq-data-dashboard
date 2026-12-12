@@ -4,6 +4,7 @@ Een Python-database (SQLite) met een Streamlit-webapp, gebouwd uit `test-grq.xls
 In de app kun je alle tabellen bekijken, doorzoeken, filteren, bewerken, met SQL bevragen
 en exporteren naar Excel of CSV. Vormgegeven in de huisstijl van de Hogeschool van Amsterdam
 (HvA-paars `#25167A`, lettertype Open Sans), by JR Aviation Solutions.
+Met lichte en donkere modus: standaard volgt de app je apparaat; wisselen kan via ⋮ rechtsboven › Settings › Theme. Kleuren staan in `.streamlit/config.toml`.
 
 ## Route Potential Score (0 – 100)
 
