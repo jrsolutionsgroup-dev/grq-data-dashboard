@@ -58,8 +58,17 @@ def builtin_airports() -> pd.DataFrame:
     """Openbare luchthavenlijst (OurAirports, public domain), op IATA-code."""
     global _BUILTIN
     if _BUILTIN is None:
-        _BUILTIN = pd.read_csv(AIRPORTS_CSV, keep_default_na=False, na_values=[""]).set_index("iata")
+        try:
+            _BUILTIN = pd.read_csv(AIRPORTS_CSV, keep_default_na=False, na_values=[""]).set_index("iata")
+        except (FileNotFoundError, pd.errors.EmptyDataError, KeyError):
+            # Lijst ontbreekt: dan alleen coördinaten uit het tabblad Airports (niet onthouden,
+            # zodat de lijst wordt gebruikt zodra het bestand er wel is)
+            return pd.DataFrame(columns=["name", "municipality", "country", "lat", "lon"])
     return _BUILTIN
+
+
+def builtin_available() -> bool:
+    return len(builtin_airports()) > 0
 
 
 def _destination(route) -> str | None:

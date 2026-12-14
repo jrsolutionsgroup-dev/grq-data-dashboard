@@ -16,7 +16,8 @@ import build_db
 from db import read_table, run_select, write_table
 from schema import TABLES, col_types, labels
 from scoring import (DIST_IDEAL_MAX, DIST_IDEAL_MIN, DIST_ZERO_MAX, DIST_ZERO_MIN, HEADROOM_FACTOR, TAX_BANDS,
-                     TAX_MAX, TAX_MIN, TAX_YEAR, WEIGHTS_BUSINESS, WEIGHTS_NON_BUSINESS, compute_scores)
+                     TAX_MAX, TAX_MIN, TAX_YEAR, WEIGHTS_BUSINESS, WEIGHTS_NON_BUSINESS, builtin_available,
+                     compute_scores)
 
 ROOT = Path(__file__).parent
 ASSETS = ROOT / "assets"
@@ -274,7 +275,8 @@ if page == "Overzicht":
     data = {t: read_table(t, DB) for t in TABLES}
 
     cols = st.columns(3)
-    for i, (t, df) in enumerate(data.items()):
+    shown_tables = [(t, df) for t, df in data.items() if not (TABLES[t].get("optional") and df.empty)]
+    for i, (t, df) in enumerate(shown_tables):
         cols[i % 3].metric(TABLES[t]["title"], f"{len(df)} rijen")
 
     scores = get_scores(data)
@@ -336,6 +338,9 @@ elif page == "Route Potential Score":
         st.subheader("Opbouw van de score")
         score_chart(scores)
 
+        if not builtin_available():
+            st.warning("De ingebouwde luchthavenlijst (assets/airports.csv) ontbreekt. Afstand en "
+                       "vliegbelasting worden alleen berekend voor luchthavens in het tabblad Airports.")
         if scores["incomplete"].any():
             routes = ", ".join(scores.loc[scores["incomplete"], "route"])
             st.warning(f"Onvolledige gegevens voor {routes}: een ontbrekend onderdeel telt als 0 punten.")
