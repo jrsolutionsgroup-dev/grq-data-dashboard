@@ -1,23 +1,65 @@
 """
 Route Potential Score (0 - 100 punten)
 
+Business-routes:
     Score = 0.45 x Demand + 0.35 x Connectivity + 0.20 x Market Headroom
 
-- Catchment Demand (45%): totaal 'PAX from catchment' uit Route Competitors voor alle
-  routings naar de bestemming, genormaliseerd t.o.v. het hoogste voorstel (= 100).
-- Transfer Connectivity (35%): gemiddelde 'Transfer Potential' over de losse weekdagen
-  (Mo-Su, zonder AverageDay) voor de voorgestelde carrier(s) op die bestemming.
-- Market Headroom (20%): min((100 - hoogste Airport Choice-kans) x 2.5, 100), met de kans
-  voor het PAX-type van het voorstel (Business of Non-Business).
+Non-business-routes (geen Connectivity; wel vliegbelasting en afstand):
+    Score = 0.45 x Demand + 0.20 x Market Headroom + 0.15 x Vliegbelasting + 0.20 x Afstand
+
+- Catchment Demand: totaal 'PAX from catchment' uit Route Competitors voor alle routings naar de
+  bestemming, genormaliseerd t.o.v. het hoogste voorstel (= 100).
+- Transfer Connectivity (alleen business): gemiddelde 'Transfer Potential' over Mo-Su
+  (zonder AverageDay) voor de voorgestelde carrier(s) op die bestemming.
+- Market Headroom: min((100 - hoogste Airport Choice-kans) x 2.5, 100), met de kans voor het
+  PAX-type van het voorstel.
+- Vliegbelasting (alleen non-business): Nederlandse vliegbelasting 2027 per afstandsklasse.
+  Laagste tarief = 100 punten, hoogste tarief = 0 punten. EU-bestemmingen vallen wettelijk altijd
+  in het lage tarief; voor overige bestemmingen volgt de klasse uit de hemelsbrede afstand.
+  Een eigen tarief in het tabblad Airports (kolom 'Tax EUR') gaat voor.
+- Afstand (alleen non-business): hemelsbrede afstand vertrek-aankomst. 100 punten binnen de
+  ideale bandbreedte, lineair aflopend tot 0 punten daarbuiten.
 """
 
+import math
 import re
+from pathlib import Path
 
 import pandas as pd
 
-WEIGHTS = {"demand": 0.45, "connectivity": 0.35, "headroom": 0.20}
+WEIGHTS_BUSINESS = {"demand": 0.45, "connectivity": 0.35, "headroom": 0.20}
+WEIGHTS_NON_BUSINESS = {"demand": 0.45, "headroom": 0.20, "tax": 0.15, "distance": 0.20}
+WEIGHTS = WEIGHTS_BUSINESS  # voor terugwaartse compatibiliteit
 HEADROOM_FACTOR = 2.5
 WEEKDAYS = {"mo", "tu", "we", "th", "fr", "sa", "su"}
+
+# Vliegbelasting Nederland per vertrekkende passagier, vanaf 1 januari 2027
+TAX_YEAR = 2027
+TAX_BANDS = [  # (tot en met km, tarief EUR)
+    (2000, 31.04),
+    (5500, 49.87),
+    (math.inf, 59.43),
+]
+TAX_MIN, TAX_MAX = TAX_BANDS[0][1], TAX_BANDS[-1][1]
+EU_COUNTRIES = {
+    "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV",
+    "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
+}
+
+# Ideale afstand voor vakantieroutes (km)
+DIST_IDEAL_MIN, DIST_IDEAL_MAX = 1500, 3500
+DIST_ZERO_MIN, DIST_ZERO_MAX = 500, 7000  # hier is de afstandsscore 0
+
+AIRPORTS_CSV = Path(__file__).parent / "assets" / "airports.csv"
+_BUILTIN = None
+
+
+def builtin_airports() -> pd.DataFrame:
+    """Openbare luchthavenlijst (OurAirports, public domain), op IATA-code."""
+    global _BUILTIN
+    if _BUILTIN is None:
+        _BUILTIN = pd.read_csv(AIRPORTS_CSV, keep_default_na=False, na_values=[""]).set_index("iata")
+    return _BUILTIN
 
 
 def _destination(route) -> str | None:
@@ -34,8 +76,71 @@ def _carriers(value) -> list[str]:
     return [c.strip().upper() for c in re.split(r"[,;/ ]+", value) if c.strip()]
 
 
+def haversine_km(lat1, lon1, lat2, lon2) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def airport_info(code: str, own: pd.DataFrame | None) -> dict:
+    """Coördinaten, land en eventueel eigen tarief: eerst uit de Excel, anders ingebouwd."""
+    code = (code or "").strip().upper()
+    info = {"lat": None, "lon": None, "country": None, "tax": None, "source": None}
+    if own is not None and len(own):
+        row = own[own["iata_u"] == code]
+        if len(row):
+            r = row.iloc[0]
+            if pd.notna(r["latitude"]) and pd.notna(r["longitude"]):
+                info.update(lat=float(r["latitude"]), lon=float(r["longitude"]), source="Excel")
+            if isinstance(r["country"], str) and r["country"].strip():
+                info["country"] = r["country"].strip().upper()
+            if pd.notna(r["tax_eur"]):
+                info["tax"] = float(r["tax_eur"])
+    ap = builtin_airports()
+    if code in ap.index:
+        b = ap.loc[code]
+        if info["lat"] is None:
+            info.update(lat=float(b["lat"]), lon=float(b["lon"]), source="ingebouwd")
+        if info["country"] is None:
+            info["country"] = b["country"]
+    return info
+
+
+def tax_for(distance_km, country, own_tax) -> tuple[float | None, str]:
+    if own_tax is not None:
+        return own_tax, "eigen tarief (Excel)"
+    if country in EU_COUNTRIES:
+        return TAX_MIN, "laag (EU)"
+    if distance_km is None:
+        return None, "onbekend"
+    for limit, rate in TAX_BANDS:
+        if distance_km <= limit:
+            name = {TAX_BANDS[0][1]: "laag", TAX_BANDS[1][1]: "midden", TAX_BANDS[2][1]: "hoog"}[rate]
+            return rate, f"{name} (afstand)"
+    return TAX_MAX, "hoog"
+
+
+def tax_score(tax) -> float | None:
+    if tax is None:
+        return None
+    return max(0.0, min(100.0, (TAX_MAX - tax) / (TAX_MAX - TAX_MIN) * 100))
+
+
+def distance_score(km) -> float | None:
+    if km is None:
+        return None
+    if DIST_IDEAL_MIN <= km <= DIST_IDEAL_MAX:
+        return 100.0
+    if km < DIST_IDEAL_MIN:
+        return max(0.0, (km - DIST_ZERO_MIN) / (DIST_IDEAL_MIN - DIST_ZERO_MIN) * 100)
+    return max(0.0, (DIST_ZERO_MAX - km) / (DIST_ZERO_MAX - DIST_IDEAL_MAX) * 100)
+
+
 def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
-                   connectivity: pd.DataFrame, choice: pd.DataFrame) -> pd.DataFrame:
+                   connectivity: pd.DataFrame, choice: pd.DataFrame,
+                   airports: pd.DataFrame | None = None) -> pd.DataFrame:
     rows = []
     comp = competitors.assign(dest=competitors["routing"].map(_destination))
     demand_pax = comp.groupby("dest")["pax_from_catchment"].sum(min_count=1)
@@ -47,43 +152,65 @@ def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
 
     ch = choice.assign(dest=choice["route"].map(_destination))
 
+    own = None
+    if airports is not None and len(airports):
+        own = airports.assign(iata_u=airports["iata"].astype("string").str.strip().str.upper())
+
     for _, p in proposals.dropna(subset=["arrival"]).iterrows():
         dest = str(p["arrival"]).strip().upper()
+        dep = str(p.get("departure") or "").strip().upper()
         carriers = _carriers(p.get("airline_icao_proposal"))
         business = str(p.get("pax_type", "")).strip().lower() == "business"
 
         # Demand
         pax = demand_pax.get(dest)
-        pax = None if pd.isna(pax) else float(pax)
+        pax = None if pax is None or pd.isna(pax) else float(pax)
 
-        # Connectivity: eerst op bestemming + carrier; zonder bestemmingskolom alleen op carrier
-        sel = conn[conn["airline_u"].isin(carriers)]
-        if conn["dest_u"].notna().any():
-            sel = sel[sel["dest_u"] == dest]
-        tp = sel["transfer_potential"].mean() if len(sel) else None
-        tp = None if tp is None or pd.isna(tp) else float(tp)
-        tp_source = ", ".join(sorted((sel["airline"].fillna("") + " " + sel["fleet"].fillna("")).unique()))
+        # Connectivity (alleen business)
+        tp, tp_source = None, None
+        if business:
+            sel = conn[conn["airline_u"].isin(carriers)]
+            if conn["dest_u"].notna().any():
+                sel = sel[sel["dest_u"] == dest]
+            if len(sel):
+                m = sel["transfer_potential"].mean()
+                tp = None if pd.isna(m) else float(m)
+                tp_source = ", ".join(sorted((sel["airline"].fillna("") + " " + sel["fleet"].fillna("")).unique()))
 
         # Headroom
         prob_col = "probability_business" if business else "probability_non_business"
         probs = ch.loc[ch["dest"] == dest, prob_col].dropna()
         max_prob = float(probs.max()) if len(probs) else None
         max_route = ch.loc[probs.idxmax(), "route"] if len(probs) else None
-        headroom = None if max_prob is None else min((100 - max_prob) * HEADROOM_FACTOR, 100.0)
-        if headroom is not None:
-            headroom = max(headroom, 0.0)
+        headroom = None if max_prob is None else max(0.0, min((100 - max_prob) * HEADROOM_FACTOR, 100.0))
+
+        # Afstand en vliegbelasting
+        a, b = airport_info(dep, own), airport_info(dest, own)
+        km = None
+        if None not in (a["lat"], a["lon"], b["lat"], b["lon"]):
+            km = haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
+        coord_source = None
+        if a["source"] and b["source"]:
+            coord_source = a["source"] if a["source"] == b["source"] else f"{a['source']} / {b['source']}"
+        tax, tax_class = tax_for(km, b["country"], b["tax"])
 
         rows.append({
-            "route": f"{p.get('departure', '')}-{dest}",
+            "route": f"{dep}-{dest}",
             "city": p.get("city"),
             "pax_type": p.get("pax_type"),
+            "segment": "Business" if business else "Non-business",
             "carriers": ", ".join(carriers),
             "catchment_pax": pax,
             "transfer_potential": tp,
-            "connectivity_basis": tp_source or None,
+            "connectivity_basis": tp_source,
             "max_choice_prob": max_prob,
             "dominant_route": max_route,
             "headroom": headroom,
+            "distance_km": km,
+            "coord_source": coord_source,
+            "dest_country": b["country"],
+            "tax_eur": tax,
+            "tax_class": tax_class,
         })
 
     df = pd.DataFrame(rows)
@@ -91,11 +218,21 @@ def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
         return df
 
     max_pax = df["catchment_pax"].max()
-    df["demand"] = df["catchment_pax"] / max_pax * 100 if max_pax and max_pax > 0 else None
+    df["demand"] = df["catchment_pax"] / max_pax * 100 if pd.notna(max_pax) and max_pax > 0 else None
     df["connectivity"] = df["transfer_potential"].clip(0, 100)
-    df["demand_pts"] = WEIGHTS["demand"] * df["demand"].fillna(0)
-    df["connectivity_pts"] = WEIGHTS["connectivity"] * df["connectivity"].fillna(0)
-    df["headroom_pts"] = WEIGHTS["headroom"] * df["headroom"].fillna(0)
-    df["score"] = df["demand_pts"] + df["connectivity_pts"] + df["headroom_pts"]
-    df["incomplete"] = df[["demand", "connectivity", "headroom"]].isna().any(axis=1)
+    df["tax_score"] = df["tax_eur"].map(lambda t: tax_score(None if pd.isna(t) else t))
+    df["distance_score"] = df["distance_km"].map(lambda k: distance_score(None if pd.isna(k) else k))
+
+    is_bus = df["segment"] == "Business"
+    wb, wn = WEIGHTS_BUSINESS, WEIGHTS_NON_BUSINESS
+    df["demand_pts"] = df["demand"].fillna(0) * is_bus.map({True: wb["demand"], False: wn["demand"]})
+    df["headroom_pts"] = df["headroom"].fillna(0) * is_bus.map({True: wb["headroom"], False: wn["headroom"]})
+    df["connectivity_pts"] = (df["connectivity"].fillna(0) * wb["connectivity"]).where(is_bus, 0.0)
+    df["tax_pts"] = (df["tax_score"].fillna(0) * wn["tax"]).where(~is_bus, 0.0)
+    df["distance_pts"] = (df["distance_score"].fillna(0) * wn["distance"]).where(~is_bus, 0.0)
+    df["score"] = df[["demand_pts", "connectivity_pts", "headroom_pts", "tax_pts", "distance_pts"]].sum(axis=1)
+
+    needed_bus = df[["demand", "connectivity", "headroom"]].isna().any(axis=1)
+    needed_non = df[["demand", "headroom", "tax_score", "distance_score"]].isna().any(axis=1)
+    df["incomplete"] = needed_bus.where(is_bus, needed_non)
     return df.sort_values("score", ascending=False).reset_index(drop=True)

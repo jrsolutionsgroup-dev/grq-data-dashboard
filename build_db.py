@@ -1,9 +1,8 @@
 """
 Bouwt een SQLite-database op uit een Excel-bestand.
+De app gebruikt dit bij elke upload. Ook los te gebruiken:
 
-Gebruik:
-    python build_db.py                      # gebruikt data/test-grq.xlsx -> data/grq.db
-    python build_db.py pad/naar/bestand.xlsx
+    python build_db.py bestand.xlsx uitvoer.db
 """
 
 import datetime as dt
@@ -13,11 +12,10 @@ from pathlib import Path
 
 import pandas as pd
 
-from db import DB_PATH, connect, create_table, write_table
+from db import connect, create_table, write_table
 from schema import TABLES
 
-DEFAULT_XLSX = Path(__file__).parent / "data" / "test-grq.xlsx"
-OPTIONAL_COLUMNS = {"destination"}  # mag ontbreken in de Excel; wordt dan afgeleid
+OPTIONAL_COLUMNS = {"destination", "country", "tax_eur"}  # mag ontbreken in de Excel; wordt dan afgeleid
 
 
 def _key(name) -> str:
@@ -85,7 +83,7 @@ def infer_connectivity_destination(wc: pd.DataFrame, proposals: pd.DataFrame) ->
     return wc
 
 
-def build(xlsx=DEFAULT_XLSX, out_path: Path = DB_PATH) -> dict:
+def build(xlsx, out_path: Path) -> dict:
     """Bouwt de database. Geeft per tabel een verslag terug: rijen en ontbrekende kolommen."""
     sheets = pd.read_excel(xlsx, sheet_name=None)
     sheets_by_key = {_key(name): df for name, df in sheets.items()}
@@ -95,7 +93,7 @@ def build(xlsx=DEFAULT_XLSX, out_path: Path = DB_PATH) -> dict:
         if raw is None:
             with connect(out_path) as con:
                 create_table(con, table)
-            report[table] = {"rows": 0, "sheet_found": False, "missing": []}
+            report[table] = {"rows": 0, "sheet_found": bool(spec.get("optional")), "missing": []}
             continue
         df, missing = clean(table, raw)
         df = fix_known_issues(table, df)
@@ -108,10 +106,13 @@ def build(xlsx=DEFAULT_XLSX, out_path: Path = DB_PATH) -> dict:
 
 
 if __name__ == "__main__":
-    rep = build(Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_XLSX)
+    if len(sys.argv) != 3:
+        sys.exit("Gebruik: python build_db.py bestand.xlsx uitvoer.db")
+    out = Path(sys.argv[2])
+    rep = build(Path(sys.argv[1]), out)
     for t, r in rep.items():
         note = "" if r["sheet_found"] else "  (tabblad niet gevonden)"
         if r["missing"]:
             note += f"  ontbrekende kolommen: {', '.join(r['missing'])}"
         print(f"  {t:<24} {r['rows']:>4} rijen{note}")
-    print(f"Klaar: {DB_PATH}")
+    print(f"Klaar: {out}")

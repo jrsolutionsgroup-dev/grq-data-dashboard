@@ -1,58 +1,78 @@
 # GRQ Route Database
 
-Een Python-database (SQLite) met een Streamlit-webapp, gebouwd uit `test-grq.xlsx`.
-In de app kun je alle tabellen bekijken, doorzoeken, filteren, bewerken, met SQL bevragen
-en exporteren naar Excel of CSV. Vormgegeven in de huisstijl van de Hogeschool van Amsterdam
-(HvA-paars `#25167A`, lettertype Open Sans), by JR Aviation Solutions.
-Met lichte en donkere modus: standaard volgt de app je apparaat; wisselen kan via ⋮ rechtsboven › Settings › Theme. Kleuren staan in `.streamlit/config.toml`.
+Een Streamlit-dashboard met een SQLite-database die wordt opgebouwd uit **jouw Excel-bestand**.
+Er zit geen data in de app zelf: zonder upload is het dashboard leeg. Na het uploaden kun je alle
+tabellen bekijken, doorzoeken, filteren, bewerken, met SQL bevragen en exporteren, en zie je de
+Route Potential Score per voorgestelde route.
+
+Vormgegeven in de huisstijl van de Hogeschool van Amsterdam (HvA-paars `#25167A`, lettertype
+Open Sans), met lichte en donkere modus. By JR Aviation Solutions.
+
+## Gebruik
+
+1. Open de app en klik in de zijbalk op **Upload**. Kies je Excel-bestand (.xlsx).
+2. Het bestand moet deze tabbladen hebben (hoofdletters en spaties maken niet uit):
+   *Proposal Investigation, Airport Choice, Route Competitors, Surface Leakage,
+   Weighted Connectivity, Estimated Loadfactors%*, en optioneel *Airports*.
+   Download **Leeg sjabloon** in de zijbalk voor de juiste kolomkoppen.
+3. Ontbreekt een tabblad of kolom, dan meldt de app dat en blijft dat onderdeel leeg.
+
+Je gegevens staan alleen in jouw sessie. Andere gebruikers zien ze niet. Verwijder je het
+bestand uit de uploader of sluit je het tabblad, dan is alles weer leeg. Wil je wijzigingen
+bewaren, download dan via **Export** een Excel-bestand. Dat kun je later weer uploaden.
+
+Licht of donker kies je via het menu **⋮ rechtsboven › Settings › Theme**. Standaard volgt de app
+de instelling van je apparaat.
 
 ## Route Potential Score (0 – 100)
 
-`Score = 0.45 × Demand + 0.35 × Connectivity + 0.20 × Market Headroom`, per voorstel uit
-Proposal Investigation. De berekening staat in `scoring.py`; de gewichten staan bovenaan dat bestand.
+De formule hangt af van het **PAX Type** in Proposal Investigation. De berekening staat in
+`scoring.py`; gewichten, belastingtarieven en de ideale afstand staan bovenaan dat bestand.
 
-- **Catchment Demand (45%)**: som van *PAX from catchment* (Route Competitors) voor alle routings
-  naar de bestemming, genormaliseerd t.o.v. het hoogste voorstel (= 100).
-- **Transfer Connectivity (35%)**: gemiddelde *Transfer Potential* over Mo–Su (zonder *AverageDay*)
-  in Weighted Connectivity, voor de voorgestelde carrier(s) op die bestemming.
-- **Market Headroom (20%)**: `min((100% − Max Choice Prob) × 2.5, 100)`, met de hoogste kans uit
-  Airport Choice voor routes naar de bestemming, voor het PAX-type van het voorstel.
+**Business:** `Score = 0.45 × Demand + 0.35 × Connectivity + 0.20 × Market Headroom`
 
-**Koppeling Weighted Connectivity**: het originele tabblad heeft geen bestemmingskolom. De app
-voegt een kolom *Destination* toe. Zet je die kolom zelf in je Excel, dan wordt die gebruikt.
-Zo niet, dan hoort elk blok dat met *AverageDay* begint bij het voorstel op dezelfde plek in
-Proposal Investigation (in de testdata: SAS ATR → CPH, TRA 73H → AGP, TRA A21N → ALC).
+**Non-business:** `Score = 0.45 × Demand + 0.20 × Market Headroom + 0.15 × Vliegbelasting + 0.20 × Afstand`
 
-Uitkomst met de testdata: AGP 85,6 · ALC 69,5 · CPH 51,2.
+- **Catchment Demand**: som van *PAX from catchment* (Route Competitors) voor alle routings naar de
+  bestemming, genormaliseerd t.o.v. het hoogste voorstel (= 100).
+- **Transfer Connectivity** (alleen business): gemiddelde *Transfer Potential* over Mo–Su (zonder
+  *AverageDay*) in Weighted Connectivity, voor de voorgestelde carrier(s) op die bestemming.
+- **Market Headroom**: `min((100% − Max Choice Prob) × 2.5, 100)`, met de hoogste kans uit Airport
+  Choice voor routes naar de bestemming, voor het PAX-type van het voorstel.
+- **Vliegbelasting** (alleen non-business): Nederlandse vliegbelasting 2027 per vertrekkende
+  passagier: € 31,04 (tot 2.000 km), € 49,87 (2.000–5.500 km), € 59,43 (verder).
+  € 31,04 = 100 punten, € 59,43 = 0 punten. EU-bestemmingen vallen wettelijk altijd in het lage
+  tarief; voor andere landen bepaalt de berekende afstand de klasse. Een eigen tarief in het
+  tabblad *Airports* (kolom *Tax EUR*) gaat voor.
+- **Afstand** (alleen non-business): hemelsbrede afstand tussen vertrek- en aankomstluchthaven.
+  1.500–3.500 km = 100 punten; daarbuiten lineair aflopend tot 0 punten bij 500 km en 7.000 km.
 
-## Eigen Excel uploaden
+**Coördinaten**: uit het optionele tabblad *Airports* in je Excel (kolommen *IATA*, *Latitude*,
+*Longitude*, en optioneel *Country* (ISO-code, bijv. `ES`) en *Tax EUR*). Staat een luchthaven daar
+niet in, dan gebruikt de app de ingebouwde lijst `assets/airports.csv` (OurAirports, public domain).
 
-In de zijbalk staat **Upload je eigen Excel-bestand**. Na het uploaden werkt de hele app met jouw
-bestand. Elke gebruiker ziet alleen zijn eigen upload, dus de standaarddata wordt niet overschreven.
-Met **Terug naar standaarddata** ga je terug.
+**Koppeling Weighted Connectivity**: dit tabblad heeft van zichzelf geen bestemmingskolom. Zet je
+een kolom *Destination* in je Excel, dan wordt die gebruikt. Zo niet, dan hoort elk blok dat met
+*AverageDay* begint bij het voorstel op dezelfde plek in Proposal Investigation.
 
-- Je bestand moet dezelfde tabbladen en kolomkoppen hebben als het voorbeeld. Download dat via
-  **Download voorbeeld-Excel** in de zijbalk. Hoofdletters en spaties maken niet uit.
-- Ontbreekt een tabblad of kolom, dan meldt de app dat en blijft dat onderdeel leeg.
-- Een bestand dat je via **Export** downloadt, kun je later weer uploaden.
+## Wat er bij het inlezen gebeurt
 
-## Inhoud
+- Kolomnamen worden omgezet naar `kleine_letters_met_underscores`.
+- Tijden worden opgeslagen als tekst `HH:MM`.
+- In *Airport Choice* worden kansen boven 100 gedeeld door 1000. Die zijn met een punt als
+  duizendtal ingevoerd, bijvoorbeeld `87633` → `87,633`.
+
+## Bestanden
 
 | Bestand | Wat het doet |
 |---|---|
 | `app.py` | De Streamlit-app |
 | `scoring.py` | Berekening van de Route Potential Score |
-| `schema.py` | Beschrijving van de tabellen en kolommen |
+| `schema.py` | Beschrijving van de tabbladen en kolommen |
+| `build_db.py` | Zet een Excel-bestand om naar een SQLite-database |
 | `db.py` | Lezen en schrijven van de database |
-| `build_db.py` | Bouwt `data/grq.db` opnieuw op uit het Excel-bestand |
-| `data/grq.db` | De SQLite-database |
-| `data/test-grq.xlsx` | Het originele Excel-bestand (ook het voorbeeld in de app) |
-| `assets/` | HvA-logo in wit en paars |
-| `.streamlit/config.toml` | Kleuren en lettertype (huisstijl) |
-
-Tabellen in de database: `proposal_investigation`, `airport_choice`, `route_competitors`,
-`surface_leakage`, `weighted_connectivity`, `estimated_loadfactors`.
-(Het tabblad *Concrete Proposal Setup* was leeg en is niet opgenomen.)
+| `assets/` | HvA-logo in wit en paars, en `airports.csv` met luchthavencoördinaten |
+| `.streamlit/config.toml` | Kleuren en lettertype, licht en donker |
 
 ## Lokaal draaien
 
@@ -61,67 +81,9 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-De app opent op http://localhost:8501.
+## Online zetten
 
-## Op GitHub zetten
-
-1. Maak een nieuwe repository op https://github.com/new (bijv. `grq-database`).
-2. Upload alle bestanden uit deze map, ook de mappen `data/`, `assets/` en `.streamlit/`.
-   Let op: `.streamlit` is een verborgen map. Zonder die map werkt de app wel, maar zonder HvA-kleuren.
-   Via de website: *Add file > Upload files*. Of via de terminal:
-
-```bash
-git init
-git add .
-git commit -m "GRQ database"
-git branch -M main
-git remote add origin https://github.com/JOUW-NAAM/grq-database.git
-git push -u origin main
-```
-
-## Online zetten op Streamlit Community Cloud (gratis)
-
-1. Ga naar https://share.streamlit.io en log in met je GitHub-account.
-2. Klik op **Create app** en kies je repository, branch `main` en bestand `app.py`.
-3. Klik op **Deploy**. Na een minuut of twee staat de app online.
-
-### Wachtwoord voor bewerken (optioneel, aangeraden)
-
-Zonder wachtwoord kan iedereen met de link gegevens wijzigen. Stel er een in via
-**App settings > Secrets** in Streamlit Cloud:
-
-```toml
-edit_password = "kies-een-wachtwoord"
-```
-
-Bekijken en een eigen Excel uploaden blijft voor iedereen mogelijk; de standaarddata bewerken alleen met het wachtwoord.
-Lokaal kan hetzelfde in `.streamlit/secrets.toml` (zie `secrets.toml.example`).
-Wil je de app helemaal afschermen, zet de repository dan op privé en deel de app
-alleen met bepaalde e-mailadressen (Streamlit Cloud > Share).
-
-## Belangrijk: wijzigingen bewaren
-
-Streamlit Community Cloud bewaart wijzigingen in de database **niet blijvend**: na een herstart
-of nieuwe deploy staat weer de versie uit GitHub online. Zo bewaar je wijzigingen:
-
-1. Ga in de app naar **Export** en klik **Download database (grq.db)**.
-2. Vervang `data/grq.db` in je GitHub-repository door het gedownloade bestand.
-
-Of vervang `data/test-grq.xlsx` in GitHub door je nieuwe Excel, draai `python build_db.py` en zet de nieuwe `grq.db` in GitHub.
-
-Voor een database die wijzigingen direct blijvend bewaart, kun je later overstappen op een
-online database (bijv. Supabase of Neon, met een gratis laag); alleen `db.py` hoeft dan te veranderen.
-
-## Opgeschoonde gegevens
-
-Bij het omzetten is het volgende aangepast of opgevallen:
-
-- **Airport Choice**: de kansen voor de CPH-routes stonden als `87633`, `8845`, `3521`
-  in plaats van `87,633`, `8,845`, `3,521` (punt als duizendtal). Ze zijn gedeeld door 1000;
-  opgeteld komen ze nu op 100%.
-- **Route Competitors**: de laatste twee rijen hebben geen routing; één bevat alleen de
-  share-percentages. Ze zijn bewaard zodat je zelf kunt beslissen (verwijderen kan in de app).
-- **Surface Leakage**: AYT heeft een leakage van `3.463` terwijl de andere waarden hele getallen
-  zijn. Mogelijk is dit `3463`; dit is niet aangepast.
-- Tijden zijn opgeslagen als tekst `HH:MM`, en kolomnamen zijn omgezet naar
-  `kleine_letters_met_underscores` (typfouten als *Propsal* en *Travelime* zijn rechtgezet).
+1. Zet alle bestanden in een GitHub-repository, ook de mappen `assets/` en `.streamlit/`.
+2. Ga naar https://share.streamlit.io, klik **Create app** en kies je repository, branch `main` en
+   main file path `app.py`.
+3. Klik **Deploy**.

@@ -94,6 +94,20 @@ TABLES = {
             ("SLF %", "slf_pct", "SLF %", "real"),
         ],
     },
+    # Optioneel tabblad: eigen coördinaten (gaan voor de ingebouwde luchthavenlijst)
+    # en eventueel een eigen vliegbelastingtarief per luchthaven.
+    "airports": {
+        "sheet": "Airports",
+        "title": "Airports (optioneel)",
+        "optional": True,
+        "columns": [
+            ("IATA", "iata", "IATA", "text"),
+            ("Latitude", "latitude", "Latitude", "real"),
+            ("Longitude", "longitude", "Longitude", "real"),
+            ("Country", "country", "Country (ISO-2)", "text"),
+            ("Tax EUR", "tax_eur", "Vliegbelasting (EUR)", "real"),
+        ],
+    },
 }
 
 SQL_TYPES = {"text": "TEXT", "int": "INTEGER", "real": "REAL", "time": "TEXT"}

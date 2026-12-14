@@ -13,13 +13,13 @@ import pandas as pd
 import streamlit as st
 
 import build_db
-from db import DB_PATH, read_table, run_select, write_table
+from db import read_table, run_select, write_table
 from schema import TABLES, col_types, labels
-from scoring import HEADROOM_FACTOR, WEIGHTS, compute_scores
+from scoring import (DIST_IDEAL_MAX, DIST_IDEAL_MIN, DIST_ZERO_MAX, DIST_ZERO_MIN, HEADROOM_FACTOR, TAX_BANDS,
+                     TAX_MAX, TAX_MIN, TAX_YEAR, WEIGHTS_BUSINESS, WEIGHTS_NON_BUSINESS, compute_scores)
 
 ROOT = Path(__file__).parent
 ASSETS = ROOT / "assets"
-TEMPLATE_XLSX = ROOT / "data" / "test-grq.xlsx"
 
 HVA_PAARS = "#25167A"
 HVA_GRIJS = "#808080"
@@ -95,63 +95,72 @@ def banner(title: str, subtitle: str = "") -> None:
                 f'<h1>{title}</h1><p>{subtitle}</p></div>', unsafe_allow_html=True)
 
 
-# ---------- gegevensbron (standaard of eigen upload) ----------
+# ---------- gegevensbron: alleen een geüploade Excel ----------
 
-if not DB_PATH.exists():
-    build_db.build()
+def template_bytes() -> bytes:
+    """Leeg sjabloon: de juiste tabbladen en kolomkoppen, zonder gegevens."""
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as xw:
+        for spec in TABLES.values():
+            pd.DataFrame(columns=[c[0] for c in spec["columns"]]).to_excel(
+                xw, sheet_name=spec["sheet"][:31], index=False)
+    return buf.getvalue()
 
-if "db_path" not in st.session_state:
-    st.session_state.db_path = DB_PATH
-    st.session_state.source = "Standaarddata (test-grq.xlsx)"
-    st.session_state.report = None
+
+for key, default in {"db_path": None, "source": None, "report": None, "upload_id": None}.items():
+    st.session_state.setdefault(key, default)
 
 st.sidebar.markdown("### Gegevensbron")
-uploaded = st.sidebar.file_uploader("Upload je eigen Excel-bestand", type=["xlsx"], key="upload")
-if uploaded is not None and st.session_state.get("upload_id") != uploaded.file_id:
+uploaded = st.sidebar.file_uploader("Upload je Excel-bestand", type=["xlsx"], key="upload")
+
+if uploaded is None and st.session_state.db_path is not None:
+    # Bestand verwijderd uit de uploader: alle gegevens wissen
+    old = Path(st.session_state.db_path)
+    old.unlink(missing_ok=True)
+    st.session_state.update(db_path=None, source=None, report=None, upload_id=None)
+elif uploaded is not None and st.session_state.upload_id != uploaded.file_id:
     try:
         tmp_dir = Path(tempfile.gettempdir()) / "grq_sessions"
         tmp_dir.mkdir(exist_ok=True)
         session_db = tmp_dir / f"{uuid.uuid4().hex}.db"
         report = build_db.build(io.BytesIO(uploaded.getvalue()), session_db)
+        if st.session_state.db_path:
+            Path(st.session_state.db_path).unlink(missing_ok=True)
         st.session_state.update(db_path=session_db, source=uploaded.name, report=report,
                                 upload_id=uploaded.file_id)
     except Exception as e:
+        st.session_state.update(db_path=None, source=None, report=None, upload_id=uploaded.file_id)
         st.sidebar.error(f"Kon het bestand niet inlezen: {e}")
 
-using_upload = st.session_state.db_path != DB_PATH
-st.sidebar.caption(f"Actief: **{st.session_state.source}**")
-if using_upload:
-    if st.sidebar.button("Terug naar standaarddata"):
-        st.session_state.update(db_path=DB_PATH, source="Standaarddata (test-grq.xlsx)", report=None,
-                                upload_id=None)
-        st.rerun()
-st.sidebar.download_button("Download voorbeeld-Excel", TEMPLATE_XLSX.read_bytes(),
-                           file_name="voorbeeld-grq.xlsx",
-                           help="Gebruik dit bestand als sjabloon: zelfde tabbladen en kolomkoppen.")
+st.sidebar.download_button("Download leeg sjabloon", template_bytes(), file_name="sjabloon-grq.xlsx",
+                           help="Excel met de juiste tabbladen en kolomkoppen, zonder gegevens.")
 
 DB = st.session_state.db_path
 
+# Geen upload: geen gegevens tonen
+if DB is None:
+    st.sidebar.caption("Licht of donker: menu ⋮ rechtsboven › Settings › Theme")
+    banner("GRQ Route Database", "Upload een Excel-bestand om te beginnen")
+    st.markdown("""
+Er zijn nog geen gegevens geladen. Alle cijfers, tabellen, grafieken en scores in dit dashboard
+komen uit het Excel-bestand dat je uploadt.
+
+1. Klik in de zijbalk op **Upload** en kies je Excel-bestand (.xlsx).
+2. Het bestand moet deze tabbladen hebben (hoofdletters en spaties maken niet uit):
+""" + "\n".join(f"   - **{spec['sheet']}**" + (" (optioneel: eigen coördinaten en tarieven)" if spec.get("optional") else "")
+                for spec in TABLES.values()) + """
+
+Twijfel je over de kolomkoppen? Download dan het **lege sjabloon** in de zijbalk.
+
+Je gegevens blijven alleen in jouw sessie. Verwijder je het bestand uit de uploader of sluit je
+het tabblad, dan is alles weer leeg.
+""")
+    st.stop()
+
+DB = Path(DB)
+
 
 # ---------- hulpfuncties ----------
-
-def can_edit() -> bool:
-    """Eigen upload: altijd bewerkbaar. Standaarddata: alleen met wachtwoord (als dat is ingesteld)."""
-    if using_upload:
-        return True
-    try:
-        password = st.secrets.get("edit_password", "")
-    except Exception:
-        password = ""
-    if not password or st.session_state.get("edit_ok"):
-        return True
-    entered = st.sidebar.text_input("Wachtwoord om standaarddata te bewerken", type="password")
-    if entered and entered == password:
-        st.session_state["edit_ok"] = True
-        return True
-    if entered:
-        st.sidebar.error("Onjuist wachtwoord")
-    return False
-
 
 def column_config(table: str) -> dict:
     cfg = {"id": None}
@@ -199,24 +208,38 @@ def filter_frame(table: str, df: pd.DataFrame, key: str) -> pd.DataFrame:
 
 def get_scores(data: dict) -> pd.DataFrame:
     return compute_scores(data["proposal_investigation"], data["route_competitors"],
-                          data["weighted_connectivity"], data["airport_choice"])
+                          data["weighted_connectivity"], data["airport_choice"], data.get("airports"))
 
 
-SCORE_COLORS = ["#A99BFF", "#6E5FD0", "#3B2F8A"] if DARK else [HVA_PAARS, "#7A6FC0", "#B9B3E0"]
-SCORE_LABELS = {"route": "Route", "city": "City", "pax_type": "PAX Type", "carriers": "Carrier(s)",
-                "score": "Score", "demand": "Demand (0-100)", "connectivity": "Connectivity (0-100)",
-                "headroom": "Headroom (0-100)", "catchment_pax": "PAX from catchment",
-                "transfer_potential": "Gem. Transfer Potential", "connectivity_basis": "Op basis van",
-                "max_choice_prob": "Max Choice Prob %", "dominant_route": "Dominante route",
-                "demand_pts": "Demand-punten", "connectivity_pts": "Connectivity-punten",
-                "headroom_pts": "Headroom-punten"}
+WB, WN = WEIGHTS_BUSINESS, WEIGHTS_NON_BUSINESS
+SCORE_PARTS = {  # kolom -> legenda
+    "demand_pts": "Demand",
+    "connectivity_pts": "Connectivity",
+    "headroom_pts": "Headroom",
+    "tax_pts": "Vliegbelasting",
+    "distance_pts": "Afstand",
+}
+SCORE_COLORS = (["#A99BFF", "#6E5FD0", "#3B2F8A", "#6FD3C1", "#F2B36F"] if DARK
+                else [HVA_PAARS, "#7A6FC0", "#B9B3E0", "#2E8B7A", "#D9822B"])
+SCORE_LABELS = {"route": "Route", "city": "City", "pax_type": "PAX Type", "segment": "Formule",
+                "carriers": "Carrier(s)", "score": "Score", "demand": "Demand (0-100)",
+                "connectivity": "Connectivity (0-100)", "headroom": "Headroom (0-100)",
+                "tax_score": "Belasting (0-100)", "distance_score": "Afstand (0-100)",
+                "catchment_pax": "PAX from catchment", "transfer_potential": "Gem. Transfer Potential",
+                "connectivity_basis": "Op basis van", "max_choice_prob": "Max Choice Prob %",
+                "dominant_route": "Dominante route", "distance_km": "Afstand (km)",
+                "coord_source": "Coördinaten", "dest_country": "Land", "tax_eur": "Vliegbelasting (EUR)",
+                "tax_class": "Tariefklasse", "demand_pts": "Demand-punten",
+                "connectivity_pts": "Connectivity-punten", "headroom_pts": "Headroom-punten",
+                "tax_pts": "Belasting-punten", "distance_pts": "Afstand-punten"}
+
+
+def fmt(v, spec=".1f", empty="–") -> str:
+    return empty if v is None or pd.isna(v) else format(v, spec)
 
 
 def score_chart(scores: pd.DataFrame) -> None:
-    chart = scores.set_index("route")[["demand_pts", "connectivity_pts", "headroom_pts"]].rename(columns={
-        "demand_pts": f"Demand ({WEIGHTS['demand']:.0%})",
-        "connectivity_pts": f"Connectivity ({WEIGHTS['connectivity']:.0%})",
-        "headroom_pts": f"Market Headroom ({WEIGHTS['headroom']:.0%})"})
+    chart = scores.set_index("route")[list(SCORE_PARTS)].rename(columns=SCORE_PARTS)
     st.bar_chart(chart, horizontal=True, stack=True, color=SCORE_COLORS, x_label="",
                  y_label="Punten (max 100)", height=80 + 60 * len(chart))
 
@@ -226,7 +249,6 @@ def score_chart(scores: pd.DataFrame) -> None:
 st.sidebar.markdown("### Navigatie")
 page = st.sidebar.radio("Pagina", ["Overzicht", "Route Potential Score", "Tabellen", "SQL-query", "Export"],
                         label_visibility="collapsed")
-editable = can_edit()
 st.sidebar.caption("Licht of donker: menu ⋮ rechtsboven › Settings › Theme")
 
 # Verslag van de laatste upload
@@ -240,7 +262,7 @@ if rep and page == "Overzicht":
             msg += "**Tabbladen niet gevonden:** " + ", ".join(not_found) + "  \n"
         for sheet, cols in missing.items():
             msg += f"**{sheet}**, ontbrekende kolommen: " + ", ".join(cols) + "  \n"
-        st.warning(msg + "Deze onderdelen blijven leeg. Vergelijk je bestand met de voorbeeld-Excel.")
+        st.warning(msg + "Deze onderdelen blijven leeg. Vergelijk je bestand met het lege sjabloon.")
     else:
         st.success(f"{st.session_state.source} is ingelezen.")
 
@@ -248,7 +270,7 @@ if rep and page == "Overzicht":
 # ---------- pagina's ----------
 
 if page == "Overzicht":
-    banner("GRQ Route Database", f"Route-analyse Groningen Airport Eelde · {st.session_state.source}")
+    banner("GRQ Route Database", f"Route-analyse · {st.session_state.source}")
     data = {t: read_table(t, DB) for t in TABLES}
 
     cols = st.columns(3)
@@ -299,7 +321,8 @@ if page == "Overzicht":
         st.caption("Geen gegevens.")
 
 elif page == "Route Potential Score":
-    banner("Route Potential Score", "Score = 0.45 × Demand + 0.35 × Connectivity + 0.20 × Market Headroom")
+    banner("Route Potential Score", "Business: Demand, Connectivity en Headroom · "
+                                    "Non-business: Demand, Headroom, Vliegbelasting en Afstand")
     data = {t: read_table(t, DB) for t in TABLES}
     scores = get_scores(data)
     if scores.empty:
@@ -307,7 +330,8 @@ elif page == "Route Potential Score":
     else:
         cols = st.columns(min(len(scores), 4))
         for i, r in scores.head(4).iterrows():
-            cols[i].metric(f"#{i + 1} {r['route']} · {r['city'] or ''}", f"{r['score']:.1f} / 100")
+            cols[i].metric(f"#{i + 1} {r['route']} · {r['city'] or ''} · {r['segment']}",
+                           f"{r['score']:.1f} / 100")
 
         st.subheader("Opbouw van de score")
         score_chart(scores)
@@ -315,21 +339,24 @@ elif page == "Route Potential Score":
         if scores["incomplete"].any():
             routes = ", ".join(scores.loc[scores["incomplete"], "route"])
             st.warning(f"Onvolledige gegevens voor {routes}: een ontbrekend onderdeel telt als 0 punten.")
+        if scores["segment"].nunique() > 1:
+            st.caption("Business- en non-business-routes worden met een andere formule berekend. "
+                       "Vergelijk scores vooral binnen hetzelfde segment.")
 
         st.subheader("Details per route")
-        show = scores[["route", "city", "pax_type", "carriers", "score", "demand", "connectivity", "headroom",
-                       "catchment_pax", "transfer_potential", "connectivity_basis", "max_choice_prob",
-                       "dominant_route"]]
+        show = scores[["route", "city", "segment", "carriers", "score", "demand", "connectivity", "headroom",
+                       "tax_score", "distance_score", "catchment_pax", "transfer_potential",
+                       "connectivity_basis", "max_choice_prob", "dominant_route", "distance_km",
+                       "tax_eur", "tax_class", "dest_country", "coord_source"]]
+        num = lambda k, f="%.1f": st.column_config.NumberColumn(SCORE_LABELS[k], format=f)
         st.dataframe(show, hide_index=True, width="stretch", column_config={
-            **{k: v for k, v in SCORE_LABELS.items()},
+            **SCORE_LABELS,
             "score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.1f"),
-            "demand": st.column_config.NumberColumn(SCORE_LABELS["demand"], format="%.1f"),
-            "connectivity": st.column_config.NumberColumn(SCORE_LABELS["connectivity"], format="%.1f"),
-            "headroom": st.column_config.NumberColumn(SCORE_LABELS["headroom"], format="%.1f"),
-            "catchment_pax": st.column_config.NumberColumn(SCORE_LABELS["catchment_pax"], format="%d"),
-            "transfer_potential": st.column_config.NumberColumn(SCORE_LABELS["transfer_potential"],
-                                                                format="%.2f"),
-            "max_choice_prob": st.column_config.NumberColumn(SCORE_LABELS["max_choice_prob"], format="%.2f"),
+            "demand": num("demand"), "connectivity": num("connectivity"), "headroom": num("headroom"),
+            "tax_score": num("tax_score"), "distance_score": num("distance_score"),
+            "catchment_pax": num("catchment_pax", "%d"), "transfer_potential": num("transfer_potential", "%.2f"),
+            "max_choice_prob": num("max_choice_prob", "%.2f"), "distance_km": num("distance_km", "%d"),
+            "tax_eur": num("tax_eur", "€ %.2f"),
         })
         st.download_button("Download scores (CSV)",
                            scores.drop(columns="incomplete").rename(columns=SCORE_LABELS)
@@ -337,29 +364,53 @@ elif page == "Route Potential Score":
                            file_name="route_potential_score.csv", mime="text/csv")
 
         with st.expander("Hoe wordt de score berekend?", expanded=True):
+            bands = " · ".join(
+                f"t/m {lim:,.0f} km: € {rate:.2f}".replace(",", ".") if lim != float("inf")
+                else f"daarboven: € {rate:.2f}" for lim, rate in TAX_BANDS)
+            nl = lambda n: f"{n:,}".replace(",", ".")
             st.markdown(f"""
-**Score (0–100) = {WEIGHTS['demand']:.2f} × Demand + {WEIGHTS['connectivity']:.2f} × Connectivity + {WEIGHTS['headroom']:.2f} × Market Headroom**
+De formule hangt af van het **PAX Type** in Proposal Investigation.
 
-- **Catchment Demand ({WEIGHTS['demand']:.0%})**: de som van *PAX from catchment* in Route Competitors
-  voor alle routings naar de bestemming, gedeeld door die van het hoogste voorstel (dat krijgt 100).
-- **Transfer Connectivity ({WEIGHTS['connectivity']:.0%})**: het gemiddelde *Transfer Potential* over
-  Mo t/m Su (zonder *AverageDay*) in Weighted Connectivity, voor de voorgestelde carrier(s) op die
-  bestemming.
-- **Market Headroom ({WEIGHTS['headroom']:.0%})**: `min((100% − Max Choice Prob) × {HEADROOM_FACTOR}, 100)`.
-  *Max Choice Prob* is de hoogste kans in Airport Choice voor routes naar de bestemming, voor het
-  PAX-type van het voorstel (Business of Non-Business).
+**Business:** Score = {WB['demand']:.2f} × Demand + {WB['connectivity']:.2f} × Connectivity + {WB['headroom']:.2f} × Market Headroom
+
+**Non-business:** Score = {WN['demand']:.2f} × Demand + {WN['headroom']:.2f} × Market Headroom + {WN['tax']:.2f} × Vliegbelasting + {WN['distance']:.2f} × Afstand
+
+- **Catchment Demand**: de som van *PAX from catchment* in Route Competitors voor alle routings naar de
+  bestemming, gedeeld door die van het hoogste voorstel (dat krijgt 100).
+- **Transfer Connectivity** (alleen business): het gemiddelde *Transfer Potential* over Mo t/m Su
+  (zonder *AverageDay*) in Weighted Connectivity, voor de voorgestelde carrier(s) op die bestemming.
+- **Market Headroom**: `min((100% − Max Choice Prob) × {HEADROOM_FACTOR}, 100)`. *Max Choice Prob* is de
+  hoogste kans in Airport Choice voor routes naar de bestemming, voor het PAX-type van het voorstel.
+- **Vliegbelasting** (alleen non-business): Nederlandse vliegbelasting {TAX_YEAR} per vertrekkende
+  passagier ({bands}). € {TAX_MIN:.2f} = 100 punten, € {TAX_MAX:.2f} = 0 punten. EU-bestemmingen vallen
+  wettelijk altijd in het lage tarief; voor andere landen bepaalt de berekende afstand de klasse.
+- **Afstand** (alleen non-business): hemelsbrede afstand tussen vertrek- en aankomstluchthaven.
+  {nl(DIST_IDEAL_MIN)}–{nl(DIST_IDEAL_MAX)} km = 100 punten; daarbuiten lineair aflopend tot 0 punten bij
+  {nl(DIST_ZERO_MIN)} km en {nl(DIST_ZERO_MAX)} km.
+
+Coördinaten komen uit het optionele tabblad *Airports* in je Excel (kolommen IATA, Latitude,
+Longitude, en eventueel Country en Tax EUR). Staat een luchthaven daar niet in, dan gebruikt de app
+een ingebouwde openbare luchthavenlijst (OurAirports).
 
 Weighted Connectivity koppelt via de kolom *Destination*. Ontbreekt die in je Excel, dan hoort elk
 blok dat met *AverageDay* begint bij het voorstel op dezelfde plek in Proposal Investigation.
-Je kunt de koppeling aanpassen via Tabellen › Weighted Connectivity › Bewerken.
 """)
             for _, r in scores.iterrows():
-                st.markdown(
-                    f"**{r['route']}**: Demand {r['catchment_pax'] or 0:,.0f} PAX → {r['demand'] or 0:.1f} · "
-                    f"Connectivity {r['transfer_potential'] or 0:.2f} ({r['connectivity_basis'] or 'geen data'}) · "
-                    f"Headroom (100 − {r['max_choice_prob'] or 0:.2f}) × {HEADROOM_FACTOR} = {r['headroom'] or 0:.1f} "
-                    f"→ **{r['demand_pts']:.2f} + {r['connectivity_pts']:.2f} + {r['headroom_pts']:.2f} = "
-                    f"{r['score']:.1f}**")
+                demand = f"Demand {fmt(r['catchment_pax'], ',.0f')} PAX → {fmt(r['demand'])}"
+                head = (f"Headroom (100 − {fmt(r['max_choice_prob'], '.2f')}) × {HEADROOM_FACTOR} "
+                        f"= {fmt(r['headroom'])}")
+                if r["segment"] == "Business":
+                    mid = (f"Connectivity {fmt(r['transfer_potential'], '.2f')} "
+                           f"({r['connectivity_basis'] or 'geen data'})")
+                    parts = f"{r['demand_pts']:.2f} + {r['connectivity_pts']:.2f} + {r['headroom_pts']:.2f}"
+                    line = f"{demand} · {mid} · {head}"
+                else:
+                    extra = (f"Afstand {fmt(r['distance_km'], ',.0f')} km → {fmt(r['distance_score'])} · "
+                             f"Belasting € {fmt(r['tax_eur'], '.2f')} ({r['tax_class']}) → {fmt(r['tax_score'])}")
+                    parts = (f"{r['demand_pts']:.2f} + {r['headroom_pts']:.2f} + {r['tax_pts']:.2f} + "
+                             f"{r['distance_pts']:.2f}")
+                    line = f"{demand} · {head} · {extra}"
+                st.markdown(f"**{r['route']}** ({r['segment']}): {line} → **{parts} = {r['score']:.1f}**")
 
 elif page == "Tabellen":
     table = st.sidebar.selectbox("Tabel", list(TABLES), format_func=lambda t: TABLES[t]["title"])
@@ -380,21 +431,16 @@ elif page == "Tabellen":
                 st.dataframe(shown[num_cols].rename(columns=labels(table)).describe().T, width="stretch")
 
     with tab_edit:
-        if not editable:
-            st.info("Voer in de zijbalk het wachtwoord in om de standaarddata te bewerken, "
-                    "of upload je eigen Excel-bestand.")
-        else:
-            if using_upload:
-                st.caption("Je bewerkt je eigen upload. Wijzigingen zijn alleen voor jou zichtbaar; "
-                           "download ze via Export.")
-            st.caption("Klik in een cel om te wijzigen. Rijen toevoegen kan onderaan; "
-                       "verwijderen door rijen te selecteren en op het prullenbakje te klikken.")
-            edited = st.data_editor(df, column_config=column_config(table), num_rows="dynamic",
-                                    hide_index=True, width="stretch", key=f"editor_{table}_{DB.name}")
-            if st.button("Wijzigingen opslaan", type="primary"):
-                write_table(table, edited.drop(columns="id", errors="ignore"), DB)
-                st.toast("Opgeslagen")
-                st.rerun()
+        st.caption("Je bewerkt de gegevens uit je upload. Wijzigingen zijn alleen voor jou zichtbaar; "
+                   "download ze via Export.")
+        st.caption("Klik in een cel om te wijzigen. Rijen toevoegen kan onderaan; "
+                   "verwijderen door rijen te selecteren en op het prullenbakje te klikken.")
+        edited = st.data_editor(df, column_config=column_config(table), num_rows="dynamic",
+                                hide_index=True, width="stretch", key=f"editor_{table}_{DB.name}")
+        if st.button("Wijzigingen opslaan", type="primary"):
+            write_table(table, edited.drop(columns="id", errors="ignore"), DB)
+            st.toast("Opgeslagen")
+            st.rerun()
 
 elif page == "SQL-query":
     banner("SQL-query", "Alleen-lezen query's op de actieve gegevens")
