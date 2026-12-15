@@ -22,16 +22,14 @@ import unicodedata
 
 import pandas as pd
 
-from scoring import builtin_airports
 
 SHEET_NAME = "Schiphol Leakage"
 COLUMNS = ["Destination", "Year", "Airport of destination", "Type", "Total (OW)", "Business (OW)",
            "Leisure (OW)", "Note"]
 TYPE_AIRPORT, TYPE_AREA = "luchthaven", "stadsgebied"
 
-# Codes voor stadsgebieden zoals ze in het bestand voorkomen (bijv. 'LON-All airports')
-METRO_CODES = {"LON": "London", "IST": "Istanbul", "MIL": "Milan", "PAR": "Paris", "ROM": "Rome",
-               "STO": "Stockholm", "OSL": "Oslo", "BER": "Berlin", "MOW": "Moscow", "BUH": "Bucharest"}
+# Stadsgebied-codes (bijv. 'LON-All airports') en luchthavennamen/-steden komen uit de Excel:
+# tabbladen 'Metro Areas' en 'Airports'. De module bevat zelf geen referentiedata.
 
 
 def norm(text) -> str:
@@ -96,25 +94,36 @@ def parse_workbook(source) -> pd.DataFrame:
     return pd.DataFrame(out, columns=["year", "dest", "total", "business", "leisure"])
 
 
-def _split(dest: str) -> dict:
+def _split(dest: str, metros: dict | None = None) -> dict:
     """'AGP-Malaga' -> code AGP; 'London/Heathrow' -> stad London, luchthaven Heathrow."""
     m = re.match(r"^([A-Z]{3})\s*-\s*(.*)$", dest)
     if m:
         code, rest = m.group(1), m.group(2)
         area = "all airports" in rest.lower()
-        return {"code": code, "city": METRO_CODES.get(code, rest) if area else rest,
+        return {"code": code, "city": (metros or {}).get(code, rest) if area else rest,
                 "airport": "", "area": area}
     city, _, airport = dest.partition("/")
     area = "all airports" in airport.lower()
     return {"code": None, "city": city.strip(), "airport": "" if area else airport.strip(), "area": area}
 
 
-def _airport_meta(code: str) -> dict:
-    ap = builtin_airports()
-    if code in ap.index:
-        r = ap.loc[code]
-        return {"municipality": r.get("municipality") or "", "name": r.get("name") or ""}
-    return {"municipality": "", "name": ""}
+def _meta_lookup(airports: pd.DataFrame | None):
+    """Naam en stad per IATA-code uit het tabblad Airports."""
+    table = {}
+    if airports is not None and len(airports):
+        for _, r in airports.iterrows():
+            code = str(r.get("iata") or "").strip().upper()
+            if code:
+                table[code] = {"municipality": r.get("city") if isinstance(r.get("city"), str) else "",
+                               "name": r.get("name") if isinstance(r.get("name"), str) else ""}
+    return lambda code: table.get(code, {"municipality": "", "name": ""})
+
+
+def metros_dict(metro_areas: pd.DataFrame | None) -> dict:
+    if metro_areas is None or not len(metro_areas):
+        return {}
+    return {str(r["code"]).strip().upper(): str(r["city"]).strip()
+            for _, r in metro_areas.dropna(subset=["code", "city"]).iterrows()}
 
 
 def _same_city(a: str, b: str) -> bool:
@@ -138,25 +147,29 @@ def _matches_airport(row: dict, code: str, city: str, meta: dict) -> bool:
     return any(t in name for t in tokens) if name else True
 
 
-def _row_city(row: dict) -> str:
+def _row_city(row: dict, meta_of) -> str:
     if row["code"] and not row["area"]:
-        return _airport_meta(row["code"])["municipality"] or row["city"]
+        return meta_of(row["code"])["municipality"] or row["city"]
     return row["city"]
 
 
-def extract_for_proposals(raw: pd.DataFrame, proposals: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """Rijen voor de bestemmingen uit Proposal Investigation. Geeft ook een verslag per bestemming."""
+def extract_for_proposals(raw: pd.DataFrame, proposals: pd.DataFrame, airports: pd.DataFrame | None = None,
+                          metro_areas: pd.DataFrame | None = None) -> tuple[pd.DataFrame, dict]:
+    """Rijen voor de bestemmingen uit Proposal Investigation. Geeft ook een verslag per bestemming.
+    Naam/stad van luchthavens komt uit 'Airports', stadsgebied-codes uit 'Metro Areas' (beide Excel)."""
+    meta_of = _meta_lookup(airports)
+    metros = metros_dict(metro_areas)
     out, report = [], {}
     if raw.empty or proposals.empty:
         return pd.DataFrame(columns=COLUMNS), report
     raw = raw.copy()
-    parsed = raw["dest"].map(_split)
+    parsed = raw["dest"].map(lambda d: _split(d, metros))
     years = sorted(raw["year"].unique())
     targets = proposals.dropna(subset=["arrival"]).drop_duplicates("arrival")
     for _, p in targets.iterrows():
         code = str(p["arrival"]).strip().upper()
         city = str(p.get("city") or "")
-        meta = _airport_meta(code)
+        meta = meta_of(code)
         metros = [m for m in (meta["municipality"], city) if m]
         metro = city or meta["municipality"]  # naam voor de berekende som
         in_metro = lambda c: any(_same_city(c, m) for m in metros)
@@ -175,7 +188,7 @@ def extract_for_proposals(raw: pd.DataFrame, proposals: pd.DataFrame) -> tuple[p
                 out.append([code, int(y), r["dest"], TYPE_AREA, r["total"], r["business"], r["leisure"], ""])
             else:
                 same = [i for i in idx if not parsed[i]["area"]
-                        and (in_metro(_row_city(parsed[i])) or in_metro(parsed[i]["city"]))]
+                        and (in_metro(_row_city(parsed[i], meta_of)) or in_metro(parsed[i]["city"]))]
                 if len(same) >= 2:
                     s = raw.loc[same]
                     names = ", ".join(s["dest"])
@@ -199,7 +212,9 @@ def add_sheet_to_test(test_xlsx, leakage_xlsx, out_xlsx) -> dict:
     props_raw = pd.read_excel(test_xlsx, sheet_name=None)
     key = {norm(k): v for k, v in props_raw.items()}
     proposals, _ = clean("proposal_investigation", key[norm("Proposal Investigation")])
-    df, report = extract_for_proposals(parse_workbook(leakage_xlsx), proposals)
+    airports = clean("airports", key[norm("Airports")])[0] if norm("Airports") in key else None
+    metros = clean("metro_areas", key[norm("Metro Areas")])[0] if norm("Metro Areas") in key else None
+    df, report = extract_for_proposals(parse_workbook(leakage_xlsx), proposals, airports, metros)
     wb = openpyxl.load_workbook(test_xlsx)
     if SHEET_NAME in wb.sheetnames:
         del wb[SHEET_NAME]

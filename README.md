@@ -8,12 +8,20 @@ Route Potential Score per voorgestelde route.
 Vormgegeven in de huisstijl van de Hogeschool van Amsterdam (HvA-paars `#25167A`, lettertype
 Open Sans), met lichte en donkere modus. By JR Aviation Solutions.
 
+## Taal: Nederlands en Engels
+
+Bovenaan de zijbalk kies je **NL** of **EN**. Alle teksten, tabellen, oordelen, toelichtingen en de
+Excel-export volgen die keuze, en getallen worden per taal opgemaakt (1.234,5 of 1,234.5).
+Standaard volgt de app de taal van je browser. Met `?lang=en` of `?lang=nl` achter de link open je
+de app direct in een taal, handig om te delen. De teksten staan als Nederlands–Engels-paren in de
+code (`L("…", "…")`, zie `i18n.py`).
+
 ## Gebruik
 
 1. Open de app en klik in de zijbalk op **Upload**. Kies je Excel-bestand (.xlsx).
 2. Het bestand moet deze tabbladen hebben (hoofdletters en spaties maken niet uit):
    *Proposal Investigation, Airport Choice, Route Competitors, Surface Leakage,
-   Weighted Connectivity, Estimated Loadfactors%*, en optioneel *Airports*, *Schiphol Leakage* en *Historic GRQ*.
+   Weighted Connectivity, Estimated Loadfactors%*, en optioneel *Airports*, *Air Passenger Tax*, *EU Countries*, *Metro Areas*, *Schiphol Leakage* en *Historic GRQ*.
    Download **Leeg sjabloon** in de zijbalk voor de juiste kolomkoppen.
 3. Ontbreekt een tabblad of kolom, dan meldt de app dat en blijft dat onderdeel leeg.
 
@@ -87,11 +95,25 @@ de gebruikte waarden en hun bron.
    application for an airline* [Masterscriptie, Ibn Haldun University]. Ter controle.
 3. Ondernemersplein (Rijksoverheid). Hoge tarief vliegbelasting stijgt minder hard.
    https://ondernemersplein.overheid.nl/wetswijzigingen/hoge-tarief-vliegbelasting-stijgt-minder-hard/
-4. OurAirports (public domain). https://ourairports.com/data/
 
-**Coördinaten**: uit het optionele tabblad *Airports* in je Excel (kolommen *IATA*, *Latitude*,
-*Longitude*, en optioneel *Country* (ISO-code, bijv. `ES`) en *Tax EUR*). Staat een luchthaven daar
-niet in, dan gebruikt de app de ingebouwde lijst `assets/airports.csv` (OurAirports, public domain).
+## Referentiedata: alleen uit de Excel
+
+De app bevat **zelf geen gegevens**. Ook referentiedata komt uit tabbladen in je Excel, elk met een
+kolom *Source* waarin de bron van de waarde staat:
+
+| Tabblad | Kolommen | Waarvoor |
+|---|---|---|
+| **Airports** | IATA, Name, City, Country, Latitude, Longitude, Tax EUR (optioneel), Source | Afstand, belastingtarief en koppeling van de Schiphol-leakage |
+| **Air Passenger Tax** | Band, Up to km (leeg = geen bovengrens), Rate EUR, Year, Source | Tarieven en afstandsklassen van de vliegbelasting |
+| **EU Countries** | Country (ISO-2), Name, Source | Landen die altijd in het laagste tarief vallen |
+| **Metro Areas** | Code, City, Source | Stadsgebieden in het leakage-bestand (bijv. LON = London) |
+
+Ontbreekt een tabblad of een luchthaven, dan berekent de app dat onderdeel niet (het telt als 0
+punten) en meldt hij welk tabblad of welke luchthaven ontbreekt. Voeg je een nieuwe bestemming toe aan
+Proposal Investigation, zet die luchthaven dan ook in *Airports*.
+
+De instellingen (gewichten, headroom-factor, afstandsgrenzen en drempels) hebben wel standaardwaarden
+in de code; die pas je aan op de pagina **Instellingen**.
 
 **Koppeling Weighted Connectivity**: dit tabblad heeft van zichzelf geen bestemmingskolom. Zet je
 een kolom *Destination* in je Excel, dan wordt die gebruikt. Zo niet, dan hoort elk blok dat met
@@ -114,6 +136,14 @@ concreet oordeel: **Feasible**, **Voorwaardelijk** of **Niet feasible**. De rege
 - **Niet feasible:** bezettingsgraad of score is ❌.
 - **Feasible:** bezettingsgraad en score zijn ✅ en geen toets is ⚠️ of ❌.
 - **Voorwaardelijk:** alle andere gevallen. Toetsen zonder gegevens (➖) tellen niet mee.
+
+**Kanttekening:** de bezettingsgraad komt uit MKmetric en is een modeluitkomst; de werkelijkheid kan
+sterk afwijken. Daarom toont de pagina per route ook de **minimale bezettingsgraad**: vanaf welke
+SLF de route *voorwaardelijk* (60%) en *feasible* (75%) is, omgerekend naar passagiers, met het
+verschil t.o.v. de voorspelling (buffer of tekort). Feasible is alleen via de bezettingsgraad te
+bereiken als de andere toetsen in orde zijn; anders noemt de app welke toetsen eerst opgelost moeten
+worden. Heeft de bestemming een **historische load factor** (tabblad Historic GRQ), dan staat die in
+een apart heads-up-blok, met het gemiddelde, de spreiding en de vergelijking met de voorspelling.
 
 Per route rekent de app ook uit wat nodig is om 75% bezetting te halen: het aantal vluchten met het
 huidige toestel, of het aantal stoelen per vlucht bij de huidige frequentie. De drempels zijn eigen
@@ -196,7 +226,8 @@ worden gefilterd op de bestemmingen uit Proposal Investigation.
 | `leakage.py` | Inlezen van de Schiphol-leakage en aanvullen van test.xlsx |
 | `historic.py` | Inlezen van de historische GRQ-data en aanvullen van test.xlsx |
 | `feasibility.py` | Haalbaarheidsoordeel per route |
-| `assets/` | HvA-logo in wit en paars, en `airports.csv` met luchthavencoördinaten |
+| `i18n.py` | Taalkeuze (Nederlands/Engels) en getalnotatie |
+| `assets/` | `hva-logo.svg` (logo, kleurt mee met licht/donker), `favicon.svg` (paars bij een lichte, wit bij een donkere browser) |
 | `.streamlit/config.toml` | Kleuren en lettertype, licht en donker |
 
 ## Lokaal draaien

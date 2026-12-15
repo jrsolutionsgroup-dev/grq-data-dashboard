@@ -49,12 +49,14 @@ BRONNEN
     An application for an airline [Masterscriptie, Ibn Haldun University].
     Ter controle: vraag t.o.v. concurrentie is ook hier circa 3 : 1 (45% : 15%).
 
-[3] Ondernemersplein (KVK/Rijksoverheid). Hoge tarief vliegbelasting stijgt minder hard.
-    https://ondernemersplein.overheid.nl/wetswijzigingen/hoge-tarief-vliegbelasting-stijgt-minder-hard/
-    Tarieven vanaf 1 januari 2027: EUR 31,04 (< 2.000 km), EUR 49,87 (2.000 - 5.500 km),
-    EUR 59,43 (> 5.500 km).
-
-[4] OurAirports (public domain), https://ourairports.com/data/ - coördinaten in assets/airports.csv.
+REFERENTIEDATA KOMT UIT DE EXCEL
+--------------------------------
+De app bevat zelf geen referentiedata. Alles komt uit tabbladen in de geüploade Excel:
+- Airports:           coördinaten en land per luchthaven (voor afstand en belastingtarief).
+- Air Passenger Tax:  afstandsklassen en tarieven van de vliegbelasting.
+- EU Countries:       landen die wettelijk altijd in het laagste tarief vallen.
+Ontbreekt een tabblad of een luchthaven, dan wordt dat onderdeel niet berekend (telt als 0 punten)
+en meldt de app dat. De bron van elke waarde staat in de kolom 'Source' van die tabbladen.
 
 Geen externe bron (eigen aannames, aan te passen in Instellingen):
 - Headroom-factor 2,5 (uit de oorspronkelijke opdracht).
@@ -64,16 +66,10 @@ Geen externe bron (eigen aannames, aan te passen in Instellingen):
 import math
 import re
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 
 import pandas as pd
 
 WEEKDAYS = {"mo", "tu", "we", "th", "fr", "sa", "su"}
-EU_COUNTRIES = {
-    "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV",
-    "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
-}
-TAX_YEAR = 2027
 
 
 @dataclass
@@ -85,12 +81,6 @@ class Settings:
         "demand": 0.303, "headroom": 0.121, "tax": 0.155, "distance": 0.421})
     # Headroom: min((100 - Max Choice Prob) x factor, 100). Uit de oorspronkelijke opdracht.
     headroom_factor: float = 2.5
-    # Vliegbelasting [3]: grenzen in km en tarieven in EUR
-    tax_limit_low: float = 2000
-    tax_limit_mid: float = 5500
-    tax_low: float = 31.04
-    tax_mid: float = 49.87
-    tax_high: float = 59.43
     # Afstand: eigen aanname
     dist_ideal_min: float = 1500
     dist_ideal_max: float = 3500
@@ -117,25 +107,38 @@ class Settings:
 
 DEFAULT_SETTINGS = Settings()
 
-AIRPORTS_CSV = Path(__file__).parent / "assets" / "airports.csv"
-_BUILTIN = None
 
 
-def builtin_airports() -> pd.DataFrame:
-    """Openbare luchthavenlijst (OurAirports, public domain), op IATA-code."""
-    global _BUILTIN
-    if _BUILTIN is None:
-        try:
-            _BUILTIN = pd.read_csv(AIRPORTS_CSV, keep_default_na=False, na_values=[""]).set_index("iata")
-        except (FileNotFoundError, pd.errors.EmptyDataError, KeyError):
-            # Lijst ontbreekt: dan alleen coördinaten uit het tabblad Airports (niet onthouden,
-            # zodat de lijst wordt gebruikt zodra het bestand er wel is)
-            return pd.DataFrame(columns=["name", "municipality", "country", "lat", "lon"])
-    return _BUILTIN
+class Reference:
+    """Referentiedata uit de Excel (tabbladen Airports, Air Passenger Tax, EU Countries)."""
 
+    def __init__(self, airports=None, tax_bands=None, eu_countries=None):
+        self.airports = None
+        if airports is not None and len(airports):
+            self.airports = airports.assign(iata_u=airports["iata"].astype("string").str.strip().str.upper())
+        self.bands = []  # (bovengrens km, tarief, naam), oplopend
+        if tax_bands is not None and len(tax_bands):
+            tb = tax_bands.dropna(subset=["rate_eur"]).copy()
+            tb["limit"] = tb["up_to_km"].fillna(math.inf)
+            tb = tb.sort_values(["limit", "rate_eur"])
+            self.bands = [(float(r["limit"]), float(r["rate_eur"]),
+                           str(r["band"]).strip() if isinstance(r.get("band"), str) and r["band"].strip()
+                           else f"klasse {i + 1}") for i, (_, r) in enumerate(tb.iterrows())]
+        self.eu = None
+        if eu_countries is not None and len(eu_countries):
+            self.eu = set(eu_countries["country"].dropna().astype(str).str.strip().str.upper())
+        years = []
+        if tax_bands is not None and len(tax_bands) and "year" in tax_bands:
+            years = sorted(tax_bands["year"].dropna().astype(int).unique())
+        self.tax_year = years[-1] if years else None
 
-def builtin_available() -> bool:
-    return len(builtin_airports()) > 0
+    @property
+    def tax_min(self):
+        return min(r for _, r, _ in self.bands) if self.bands else None
+
+    @property
+    def tax_max(self):
+        return max(r for _, r, _ in self.bands) if self.bands else None
 
 
 def _destination(route) -> str | None:
@@ -160,51 +163,48 @@ def haversine_km(lat1, lon1, lat2, lon2) -> float:
     return 2 * r * math.asin(math.sqrt(a))
 
 
-def airport_info(code: str, own: pd.DataFrame | None) -> dict:
-    """Coördinaten, land en eventueel eigen tarief: eerst uit de Excel, anders ingebouwd."""
+def airport_info(code: str, ref: Reference) -> dict:
+    """Coördinaten, land en eventueel eigen tarief, uitsluitend uit het tabblad Airports."""
     code = (code or "").strip().upper()
-    info = {"lat": None, "lon": None, "country": None, "tax": None, "source": None}
-    if own is not None and len(own):
-        row = own[own["iata_u"] == code]
+    info = {"lat": None, "lon": None, "country": None, "tax": None, "source": None, "found": False}
+    if ref.airports is not None:
+        row = ref.airports[ref.airports["iata_u"] == code]
         if len(row):
             r = row.iloc[0]
+            info["found"] = True
             if pd.notna(r["latitude"]) and pd.notna(r["longitude"]):
                 info.update(lat=float(r["latitude"]), lon=float(r["longitude"]), source="Excel")
-            if isinstance(r["country"], str) and r["country"].strip():
+            if isinstance(r.get("country"), str) and r["country"].strip():
                 info["country"] = r["country"].strip().upper()
-            if pd.notna(r["tax_eur"]):
+            if pd.notna(r.get("tax_eur")):
                 info["tax"] = float(r["tax_eur"])
-    ap = builtin_airports()
-    if code in ap.index:
-        b = ap.loc[code]
-        if info["lat"] is None:
-            info.update(lat=float(b["lat"]), lon=float(b["lon"]), source="ingebouwd")
-        if info["country"] is None:
-            info["country"] = b["country"]
     return info
 
 
-def tax_for(distance_km, country, own_tax, st: Settings = DEFAULT_SETTINGS) -> tuple[float | None, str]:
+def tax_for(distance_km, country, own_tax, ref: Reference) -> tuple[float | None, str]:
     if own_tax is not None:
         return own_tax, "eigen tarief (Excel)"
-    if country in EU_COUNTRIES:
-        return st.tax_low, "laag (EU)"
+    if not ref.bands:
+        return None, "geen tarieftabel"
+    if ref.eu is not None and country in ref.eu:
+        low = min(ref.bands, key=lambda b: b[1])
+        return low[1], f"{low[2]} (EU)"
     if distance_km is None:
         return None, "onbekend"
-    if distance_km <= st.tax_limit_low:
-        return st.tax_low, "laag (afstand)"
-    if distance_km <= st.tax_limit_mid:
-        return st.tax_mid, "midden (afstand)"
-    return st.tax_high, "hoog (afstand)"
+    for limit, rate, name in ref.bands:
+        if distance_km <= limit:
+            return rate, f"{name} (afstand)"
+    limit, rate, name = ref.bands[-1]
+    return rate, f"{name} (afstand)"
 
 
-def tax_score(tax, st: Settings = DEFAULT_SETTINGS) -> float | None:
-    if tax is None:
+def tax_score(tax, ref: Reference) -> float | None:
+    if tax is None or not ref.bands:
         return None
-    span = st.tax_high - st.tax_low
+    span = ref.tax_max - ref.tax_min
     if span <= 0:
         return 100.0
-    return max(0.0, min(100.0, (st.tax_high - tax) / span * 100))
+    return max(0.0, min(100.0, (ref.tax_max - tax) / span * 100))
 
 
 def distance_score(km, st: Settings = DEFAULT_SETTINGS) -> float | None:
@@ -222,8 +222,12 @@ def distance_score(km, st: Settings = DEFAULT_SETTINGS) -> float | None:
 def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
                    connectivity: pd.DataFrame, choice: pd.DataFrame,
                    airports: pd.DataFrame | None = None,
-                   settings: Settings | None = None) -> pd.DataFrame:
+                   settings: Settings | None = None,
+                   tax_bands: pd.DataFrame | None = None,
+                   eu_countries: pd.DataFrame | None = None) -> pd.DataFrame:
     st = settings or DEFAULT_SETTINGS
+    ref = Reference(airports, tax_bands, eu_countries)
+    missing_airports = set()
     rows = []
     comp = competitors.assign(dest=competitors["routing"].map(_destination))
     demand_pax = comp.groupby("dest")["pax_from_catchment"].sum(min_count=1)
@@ -234,10 +238,6 @@ def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
     conn["dest_u"] = conn["destination"].astype("string").str.strip().str.upper()
 
     ch = choice.assign(dest=choice["route"].map(_destination))
-
-    own = None
-    if airports is not None and len(airports):
-        own = airports.assign(iata_u=airports["iata"].astype("string").str.strip().str.upper())
 
     for _, p in proposals.dropna(subset=["arrival"]).iterrows():
         dest = str(p["arrival"]).strip().upper()
@@ -268,14 +268,18 @@ def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
         headroom = None if max_prob is None else max(0.0, min((100 - max_prob) * st.headroom_factor, 100.0))
 
         # Afstand en vliegbelasting
-        a, b = airport_info(dep, own), airport_info(dest, own)
+        a, b = airport_info(dep, ref), airport_info(dest, ref)
+        if not business:
+            for code, info in ((dep, a), (dest, b)):
+                if not info["found"] or info["lat"] is None:
+                    missing_airports.add(code)
         km = None
         if None not in (a["lat"], a["lon"], b["lat"], b["lon"]):
             km = haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
         coord_source = None
         if a["source"] and b["source"]:
             coord_source = a["source"] if a["source"] == b["source"] else f"{a['source']} / {b['source']}"
-        tax, tax_class = tax_for(km, b["country"], b["tax"], st)
+        tax, tax_class = tax_for(km, b["country"], b["tax"], ref)
 
         rows.append({
             "route": f"{dep}-{dest}",
@@ -297,13 +301,18 @@ def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
         })
 
     df = pd.DataFrame(rows)
+    meta = {"missing_airports": sorted(c for c in missing_airports if c),
+            "no_tax_table": not ref.bands, "no_eu_list": ref.eu is None, "tax_year": ref.tax_year,
+            "tax_min": ref.tax_min, "tax_max": ref.tax_max, "bands": ref.bands,
+            "has_non_business": bool(len(df)) and (df["segment"] == "Non-business").any()}
     if df.empty:
+        df.attrs["reference"] = meta
         return df
 
     max_pax = df["catchment_pax"].max()
     df["demand"] = df["catchment_pax"] / max_pax * 100 if pd.notna(max_pax) and max_pax > 0 else None
     df["connectivity"] = df["transfer_potential"].clip(0, 100)
-    df["tax_score"] = df["tax_eur"].map(lambda t: tax_score(None if pd.isna(t) else t, st))
+    df["tax_score"] = df["tax_eur"].map(lambda t: tax_score(None if pd.isna(t) else t, ref))
     df["distance_score"] = df["distance_km"].map(lambda k: distance_score(None if pd.isna(k) else k, st))
 
     is_bus = df["segment"] == "Business"
@@ -318,4 +327,6 @@ def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
     needed_bus = df[["demand", "connectivity", "headroom"]].isna().any(axis=1)
     needed_non = df[["demand", "headroom", "tax_score", "distance_score"]].isna().any(axis=1)
     df["incomplete"] = needed_bus.where(is_bus, needed_non)
-    return df.sort_values("score", ascending=False).reset_index(drop=True)
+    df = df.sort_values("score", ascending=False).reset_index(drop=True)
+    df.attrs["reference"] = meta
+    return df

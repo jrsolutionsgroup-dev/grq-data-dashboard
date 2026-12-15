@@ -15,7 +15,12 @@ import pandas as pd
 from db import connect, create_table, write_table
 from schema import TABLES
 
-OPTIONAL_COLUMNS = {"destination", "country", "tax_eur", "note", "flights", "load_factor", "sheet"}  # mag ontbreken in de Excel; wordt dan afgeleid
+# Kolommen die mogen ontbreken (per tabel; zie ook 'optional_columns' in schema.py)
+OPTIONAL_COLUMNS = {
+    "weighted_connectivity": {"destination"},  # wordt dan afgeleid
+    "schiphol_leakage": {"note"},
+    "historic_grq": {"flights", "load_factor", "sheet"},
+}
 
 
 def _key(name) -> str:
@@ -44,7 +49,7 @@ def clean(table: str, raw: pd.DataFrame) -> tuple[pd.DataFrame, list]:
     for excel_name, col, label, kind in TABLES[table]["columns"]:
         src = by_key.get(_key(excel_name)) or by_key.get(_key(label)) or by_key.get(_key(col))
         if src is None:
-            if col not in OPTIONAL_COLUMNS:
+            if col not in OPTIONAL_COLUMNS.get(table, set()) | TABLES[table].get("optional_columns", set()):
                 missing.append(excel_name)
             out[col] = None
             continue

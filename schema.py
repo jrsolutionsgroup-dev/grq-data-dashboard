@@ -94,18 +94,62 @@ TABLES = {
             ("SLF %", "slf_pct", "SLF %", "real"),
         ],
     },
-    # Optioneel tabblad: eigen coördinaten (gaan voor de ingebouwde luchthavenlijst)
-    # en eventueel een eigen vliegbelastingtarief per luchthaven.
+    # Referentiedata (optionele tabbladen). De app bevat zelf geen referentiedata: zonder deze
+    # tabbladen slaat hij het betreffende onderdeel over en meldt dat.
+    # Airports: coördinaten (voor afstand), land (voor het belastingtarief) en stad/naam (om de
+    # Schiphol-leakage aan de juiste luchthaven te koppelen). Eventueel een eigen tarief per luchthaven.
     "airports": {
         "sheet": "Airports",
         "title": "Airports (optioneel)",
         "optional": True,
+        "optional_columns": {"name", "city", "country", "tax_eur", "source"},
         "columns": [
             ("IATA", "iata", "IATA", "text"),
+            ("Name", "name", "Name", "text"),
+            ("City", "city", "City", "text"),
+            ("Country", "country", "Country (ISO-2)", "text"),
             ("Latitude", "latitude", "Latitude", "real"),
             ("Longitude", "longitude", "Longitude", "real"),
+            ("Tax EUR", "tax_eur", "Tax EUR (override)", "real"),
+            ("Source", "source", "Source", "text"),
+        ],
+    },
+    # Air Passenger Tax: afstandsklassen van de vliegbelasting. 'Up to km' leeg = geen bovengrens.
+    "tax_bands": {
+        "sheet": "Air Passenger Tax",
+        "title": "Air Passenger Tax (optioneel)",
+        "optional": True,
+        "optional_columns": {"band", "year", "source"},
+        "columns": [
+            ("Band", "band", "Band", "text"),
+            ("Up to km", "up_to_km", "Up to km", "real"),
+            ("Rate EUR", "rate_eur", "Rate EUR", "real"),
+            ("Year", "year", "Year", "int"),
+            ("Source", "source", "Source", "text"),
+        ],
+    },
+    # EU Countries: landen die wettelijk altijd in het lage tarief vallen.
+    "eu_countries": {
+        "sheet": "EU Countries",
+        "title": "EU Countries (optioneel)",
+        "optional": True,
+        "optional_columns": {"name", "source"},
+        "columns": [
             ("Country", "country", "Country (ISO-2)", "text"),
-            ("Tax EUR", "tax_eur", "Vliegbelasting (EUR)", "real"),
+            ("Name", "name", "Name", "text"),
+            ("Source", "source", "Source", "text"),
+        ],
+    },
+    # Metro Areas: codes voor stadsgebieden in het leakage-bestand (bijv. 'LON-All airports').
+    "metro_areas": {
+        "sheet": "Metro Areas",
+        "title": "Metro Areas (optioneel)",
+        "optional": True,
+        "optional_columns": {"source"},
+        "columns": [
+            ("Code", "code", "Code", "text"),
+            ("City", "city", "City", "text"),
+            ("Source", "source", "Source", "text"),
         ],
     },
     # Optioneel tabblad: Schiphol-leakage voor de bestemmingen uit Proposal Investigation.
