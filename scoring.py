@@ -2,53 +2,112 @@
 Route Potential Score (0 - 100 punten)
 
 Business-routes:
-    Score = 0.45 x Demand + 0.35 x Connectivity + 0.20 x Market Headroom
+    Score = 0.431 x Demand + 0.397 x Connectivity + 0.172 x Market Headroom
 
 Non-business-routes (geen Connectivity; wel vliegbelasting en afstand):
-    Score = 0.45 x Demand + 0.20 x Market Headroom + 0.15 x Vliegbelasting + 0.20 x Afstand
+    Score = 0.303 x Demand + 0.121 x Market Headroom + 0.155 x Vliegbelasting + 0.421 x Afstand
+
+Alle getallen staan in DEFAULT_SETTINGS hieronder en zijn in de app aan te passen
+(pagina Instellingen). Per onderdeel:
 
 - Catchment Demand: totaal 'PAX from catchment' uit Route Competitors voor alle routings naar de
   bestemming, genormaliseerd t.o.v. het hoogste voorstel (= 100).
 - Transfer Connectivity (alleen business): gemiddelde 'Transfer Potential' over Mo-Su
   (zonder AverageDay) voor de voorgestelde carrier(s) op die bestemming.
-- Market Headroom: min((100 - hoogste Airport Choice-kans) x 2.5, 100), met de kans voor het
+- Market Headroom: min((100 - hoogste Airport Choice-kans) x factor, 100), met de kans voor het
   PAX-type van het voorstel.
-- Vliegbelasting (alleen non-business): Nederlandse vliegbelasting 2027 per afstandsklasse.
+- Vliegbelasting (alleen non-business): Nederlandse vliegbelasting per afstandsklasse.
   Laagste tarief = 100 punten, hoogste tarief = 0 punten. EU-bestemmingen vallen wettelijk altijd
   in het lage tarief; voor overige bestemmingen volgt de klasse uit de hemelsbrede afstand.
   Een eigen tarief in het tabblad Airports (kolom 'Tax EUR') gaat voor.
 - Afstand (alleen non-business): hemelsbrede afstand vertrek-aankomst. 100 punten binnen de
   ideale bandbreedte, lineair aflopend tot 0 punten daarbuiten.
+
+BRONNEN
+-------
+[1] Koma, S., Kusakci, A. O., & Haji Amiri, M. (2025). A hybridized Pythagorean fuzzy AHP and
+    WASPAS method for airline new route selection: Case study of Turkish Airline.
+    Journal of Modelling in Management. https://doi.org/10.1108/JM2-07-2024-0222
+    Open access: https://hdl.handle.net/20.500.12154/3206
+    Gewichten (globaal, AHP met negen experts van Turkish Airlines):
+      Demand-gerelateerd:  bevolking/catchment 2,1% + inkomen 5,4% + toerisme 7,5%
+                           + economy-passagiers 4,3% + business-passagiers 3,3%   = 22,6%
+      Connectivity:        overstappende passagiers                                = 20,8%
+      Headroom:            ticketprijs 1,2% + aantal concurrenten 2,3%
+                           + frequentie concurrenten 5,6%                          =  9,0%
+      Vliegbelasting:      routekosten                                             = 11,6%
+      Afstand:             afstand x brandstof                                     = 31,4%
+    Niet gebruikt: vracht (4,6%).
+    Business: Demand, Connectivity en Headroom, genormaliseerd naar 100%:
+      22,6 / 52,4 = 43,1%   20,8 / 52,4 = 39,7%   9,0 / 52,4 = 17,2%
+    Non-business: zonder Connectivity, met routekosten (belasting) en afstand:
+      22,6 / 74,6 = 30,3%   9,0 / 74,6 = 12,1%   11,6 / 74,6 = 15,5%   31,4 / 74,6 = 42,1%
+    Let op: in [1] is afstand een kostenpost (korter = beter); in dit model geldt een ideale
+    bandbreedte. Het gewicht komt uit [1], de vorm van de afstandsscore niet.
+
+[2] Athab, M. (2024). Airline new route selection with Pythagorean fuzzy AHP and MOORA methods:
+    An application for an airline [Masterscriptie, Ibn Haldun University].
+    Ter controle: vraag t.o.v. concurrentie is ook hier circa 3 : 1 (45% : 15%).
+
+[3] Ondernemersplein (KVK/Rijksoverheid). Hoge tarief vliegbelasting stijgt minder hard.
+    https://ondernemersplein.overheid.nl/wetswijzigingen/hoge-tarief-vliegbelasting-stijgt-minder-hard/
+    Tarieven vanaf 1 januari 2027: EUR 31,04 (< 2.000 km), EUR 49,87 (2.000 - 5.500 km),
+    EUR 59,43 (> 5.500 km).
+
+[4] OurAirports (public domain), https://ourairports.com/data/ - coördinaten in assets/airports.csv.
+
+Geen externe bron (eigen aannames, aan te passen in Instellingen):
+- Headroom-factor 2,5 (uit de oorspronkelijke opdracht).
+- Ideale afstand 1.500 - 3.500 km, 0 punten bij 500 km en 7.000 km.
 """
 
 import math
 import re
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import pandas as pd
 
-WEIGHTS_BUSINESS = {"demand": 0.45, "connectivity": 0.35, "headroom": 0.20}
-WEIGHTS_NON_BUSINESS = {"demand": 0.45, "headroom": 0.20, "tax": 0.15, "distance": 0.20}
-WEIGHTS = WEIGHTS_BUSINESS  # voor terugwaartse compatibiliteit
-HEADROOM_FACTOR = 2.5
 WEEKDAYS = {"mo", "tu", "we", "th", "fr", "sa", "su"}
-
-# Vliegbelasting Nederland per vertrekkende passagier, vanaf 1 januari 2027
-TAX_YEAR = 2027
-TAX_BANDS = [  # (tot en met km, tarief EUR)
-    (2000, 31.04),
-    (5500, 49.87),
-    (math.inf, 59.43),
-]
-TAX_MIN, TAX_MAX = TAX_BANDS[0][1], TAX_BANDS[-1][1]
 EU_COUNTRIES = {
     "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV",
     "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
 }
+TAX_YEAR = 2027
 
-# Ideale afstand voor vakantieroutes (km)
-DIST_IDEAL_MIN, DIST_IDEAL_MAX = 1500, 3500
-DIST_ZERO_MIN, DIST_ZERO_MAX = 500, 7000  # hier is de afstandsscore 0
+
+@dataclass
+class Settings:
+    # Gewichten (som = 1). Bron: [1], genormaliseerd.
+    w_business: dict = field(default_factory=lambda: {
+        "demand": 0.431, "connectivity": 0.397, "headroom": 0.172})
+    w_non_business: dict = field(default_factory=lambda: {
+        "demand": 0.303, "headroom": 0.121, "tax": 0.155, "distance": 0.421})
+    # Headroom: min((100 - Max Choice Prob) x factor, 100). Uit de oorspronkelijke opdracht.
+    headroom_factor: float = 2.5
+    # Vliegbelasting [3]: grenzen in km en tarieven in EUR
+    tax_limit_low: float = 2000
+    tax_limit_mid: float = 5500
+    tax_low: float = 31.04
+    tax_mid: float = 49.87
+    tax_high: float = 59.43
+    # Afstand: eigen aanname
+    dist_ideal_min: float = 1500
+    dist_ideal_max: float = 3500
+    dist_zero_min: float = 500
+    dist_zero_max: float = 7000
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Settings":
+        base = asdict(cls())
+        base.update({k: v for k, v in (d or {}).items() if k in base})
+        return cls(**base)
+
+
+DEFAULT_SETTINGS = Settings()
 
 AIRPORTS_CSV = Path(__file__).parent / "assets" / "airports.csv"
 _BUILTIN = None
@@ -117,39 +176,46 @@ def airport_info(code: str, own: pd.DataFrame | None) -> dict:
     return info
 
 
-def tax_for(distance_km, country, own_tax) -> tuple[float | None, str]:
+def tax_for(distance_km, country, own_tax, st: Settings = DEFAULT_SETTINGS) -> tuple[float | None, str]:
     if own_tax is not None:
         return own_tax, "eigen tarief (Excel)"
     if country in EU_COUNTRIES:
-        return TAX_MIN, "laag (EU)"
+        return st.tax_low, "laag (EU)"
     if distance_km is None:
         return None, "onbekend"
-    for limit, rate in TAX_BANDS:
-        if distance_km <= limit:
-            name = {TAX_BANDS[0][1]: "laag", TAX_BANDS[1][1]: "midden", TAX_BANDS[2][1]: "hoog"}[rate]
-            return rate, f"{name} (afstand)"
-    return TAX_MAX, "hoog"
+    if distance_km <= st.tax_limit_low:
+        return st.tax_low, "laag (afstand)"
+    if distance_km <= st.tax_limit_mid:
+        return st.tax_mid, "midden (afstand)"
+    return st.tax_high, "hoog (afstand)"
 
 
-def tax_score(tax) -> float | None:
+def tax_score(tax, st: Settings = DEFAULT_SETTINGS) -> float | None:
     if tax is None:
         return None
-    return max(0.0, min(100.0, (TAX_MAX - tax) / (TAX_MAX - TAX_MIN) * 100))
+    span = st.tax_high - st.tax_low
+    if span <= 0:
+        return 100.0
+    return max(0.0, min(100.0, (st.tax_high - tax) / span * 100))
 
 
-def distance_score(km) -> float | None:
+def distance_score(km, st: Settings = DEFAULT_SETTINGS) -> float | None:
     if km is None:
         return None
-    if DIST_IDEAL_MIN <= km <= DIST_IDEAL_MAX:
+    if st.dist_ideal_min <= km <= st.dist_ideal_max:
         return 100.0
-    if km < DIST_IDEAL_MIN:
-        return max(0.0, (km - DIST_ZERO_MIN) / (DIST_IDEAL_MIN - DIST_ZERO_MIN) * 100)
-    return max(0.0, (DIST_ZERO_MAX - km) / (DIST_ZERO_MAX - DIST_IDEAL_MAX) * 100)
+    if km < st.dist_ideal_min:
+        span = st.dist_ideal_min - st.dist_zero_min
+        return 0.0 if span <= 0 else max(0.0, (km - st.dist_zero_min) / span * 100)
+    span = st.dist_zero_max - st.dist_ideal_max
+    return 0.0 if span <= 0 else max(0.0, (st.dist_zero_max - km) / span * 100)
 
 
 def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
                    connectivity: pd.DataFrame, choice: pd.DataFrame,
-                   airports: pd.DataFrame | None = None) -> pd.DataFrame:
+                   airports: pd.DataFrame | None = None,
+                   settings: Settings | None = None) -> pd.DataFrame:
+    st = settings or DEFAULT_SETTINGS
     rows = []
     comp = competitors.assign(dest=competitors["routing"].map(_destination))
     demand_pax = comp.groupby("dest")["pax_from_catchment"].sum(min_count=1)
@@ -191,7 +257,7 @@ def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
         probs = ch.loc[ch["dest"] == dest, prob_col].dropna()
         max_prob = float(probs.max()) if len(probs) else None
         max_route = ch.loc[probs.idxmax(), "route"] if len(probs) else None
-        headroom = None if max_prob is None else max(0.0, min((100 - max_prob) * HEADROOM_FACTOR, 100.0))
+        headroom = None if max_prob is None else max(0.0, min((100 - max_prob) * st.headroom_factor, 100.0))
 
         # Afstand en vliegbelasting
         a, b = airport_info(dep, own), airport_info(dest, own)
@@ -201,7 +267,7 @@ def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
         coord_source = None
         if a["source"] and b["source"]:
             coord_source = a["source"] if a["source"] == b["source"] else f"{a['source']} / {b['source']}"
-        tax, tax_class = tax_for(km, b["country"], b["tax"])
+        tax, tax_class = tax_for(km, b["country"], b["tax"], st)
 
         rows.append({
             "route": f"{dep}-{dest}",
@@ -229,11 +295,11 @@ def compute_scores(proposals: pd.DataFrame, competitors: pd.DataFrame,
     max_pax = df["catchment_pax"].max()
     df["demand"] = df["catchment_pax"] / max_pax * 100 if pd.notna(max_pax) and max_pax > 0 else None
     df["connectivity"] = df["transfer_potential"].clip(0, 100)
-    df["tax_score"] = df["tax_eur"].map(lambda t: tax_score(None if pd.isna(t) else t))
-    df["distance_score"] = df["distance_km"].map(lambda k: distance_score(None if pd.isna(k) else k))
+    df["tax_score"] = df["tax_eur"].map(lambda t: tax_score(None if pd.isna(t) else t, st))
+    df["distance_score"] = df["distance_km"].map(lambda k: distance_score(None if pd.isna(k) else k, st))
 
     is_bus = df["segment"] == "Business"
-    wb, wn = WEIGHTS_BUSINESS, WEIGHTS_NON_BUSINESS
+    wb, wn = st.w_business, st.w_non_business
     df["demand_pts"] = df["demand"].fillna(0) * is_bus.map({True: wb["demand"], False: wn["demand"]})
     df["headroom_pts"] = df["headroom"].fillna(0) * is_bus.map({True: wb["headroom"], False: wn["headroom"]})
     df["connectivity_pts"] = (df["connectivity"].fillna(0) * wb["connectivity"]).where(is_bus, 0.0)

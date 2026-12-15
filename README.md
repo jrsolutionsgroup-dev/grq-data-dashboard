@@ -27,25 +27,64 @@ de instelling van je apparaat.
 ## Route Potential Score (0 – 100)
 
 De formule hangt af van het **PAX Type** in Proposal Investigation. De berekening staat in
-`scoring.py`; gewichten, belastingtarieven en de ideale afstand staan bovenaan dat bestand.
+`scoring.py`. Bovenaan dat bestand staan ook de bronnen en de afleiding van elk getal.
 
-**Business:** `Score = 0.45 × Demand + 0.35 × Connectivity + 0.20 × Market Headroom`
+**Business:** `Score = 0,431 × Demand + 0,397 × Connectivity + 0,172 × Market Headroom`
 
-**Non-business:** `Score = 0.45 × Demand + 0.20 × Market Headroom + 0.15 × Vliegbelasting + 0.20 × Afstand`
+**Non-business:** `Score = 0,303 × Demand + 0,121 × Market Headroom + 0,155 × Vliegbelasting + 0,421 × Afstand`
+
+### Waar de gewichten vandaan komen
+
+De gewichten zijn afgeleid uit Koma e.a. (2025): een AHP-analyse waarin negen experts van Turkish
+Airlines criteria voor nieuwe routes paarsgewijs vergeleken. De criteria die bij elk onderdeel horen
+zijn opgeteld en daarna geschaald naar 100%:
+
+| Onderdeel | Criteria in de bron | Gewicht in bron | Business | Non-business |
+|---|---|---|---|---|
+| Demand | bevolking, inkomen, toerisme, economy- en business-passagiers | 22,6% | 43,1% | 30,3% |
+| Connectivity | overstappende passagiers | 20,8% | 39,7% | – |
+| Headroom | ticketprijs, aantal en frequentie concurrenten | 9,0% | 17,2% | 12,1% |
+| Vliegbelasting | routekosten | 11,6% | – | 15,5% |
+| Afstand | afstand × brandstof | 31,4% | – | 42,1% |
+| **Deler** | | | **52,4** | **74,6** |
+
+Kanttekeningen: de bron gaat over een netwerkmaatschappij met een hub, waar overstappers zwaarder
+wegen dan op een regionale luchthaven. Afstand is in de bron een kostenpost (korter is goedkoper);
+in dit model geldt een ideale bandbreedte.
+
+### Onderdelen
 
 - **Catchment Demand**: som van *PAX from catchment* (Route Competitors) voor alle routings naar de
   bestemming, genormaliseerd t.o.v. het hoogste voorstel (= 100).
 - **Transfer Connectivity** (alleen business): gemiddelde *Transfer Potential* over Mo–Su (zonder
   *AverageDay*) in Weighted Connectivity, voor de voorgestelde carrier(s) op die bestemming.
-- **Market Headroom**: `min((100% − Max Choice Prob) × 2.5, 100)`, met de hoogste kans uit Airport
-  Choice voor routes naar de bestemming, voor het PAX-type van het voorstel.
-- **Vliegbelasting** (alleen non-business): Nederlandse vliegbelasting 2027 per vertrekkende
-  passagier: € 31,04 (tot 2.000 km), € 49,87 (2.000–5.500 km), € 59,43 (verder).
-  € 31,04 = 100 punten, € 59,43 = 0 punten. EU-bestemmingen vallen wettelijk altijd in het lage
-  tarief; voor andere landen bepaalt de berekende afstand de klasse. Een eigen tarief in het
-  tabblad *Airports* (kolom *Tax EUR*) gaat voor.
-- **Afstand** (alleen non-business): hemelsbrede afstand tussen vertrek- en aankomstluchthaven.
-  1.500–3.500 km = 100 punten; daarbuiten lineair aflopend tot 0 punten bij 500 km en 7.000 km.
+- **Market Headroom**: `min((100% − Max Choice Prob) × 2.5, 100)`. De factor 2,5 komt uit de
+  oorspronkelijke opdracht.
+- **Vliegbelasting** (alleen non-business): tarieven 2027 volgens Ondernemersplein: € 31,04
+  (tot 2.000 km), € 49,87 (2.000–5.500 km), € 59,43 (verder). € 31,04 = 100 punten, € 59,43 = 0.
+  EU-bestemmingen vallen wettelijk altijd in het lage tarief.
+- **Afstand** (alleen non-business): hemelsbrede afstand vertrek–aankomst. 1.500–3.500 km = 100
+  punten, lineair aflopend tot 0 bij 500 en 7.000 km. Dit is een eigen aanname.
+
+### Instellingen
+
+Op de pagina **Instellingen** in de app kun je alle getallen aanpassen: de gewichten, de
+headroom-factor, de belastingtarieven en de afstandsgrenzen. De app controleert of de gewichten
+samen 100% zijn (of schaalt ze daarnaar), en met **Terug naar bronwaarden** zet je alles terug.
+Wijzigingen gelden alleen in jouw sessie. De Excel-export bevat een tabblad *Instellingen score* met
+de gebruikte waarden en hun bron.
+
+### Bronnen
+
+1. Koma, Ş., Kuşakcı, A. O., & Haji Amiri, M. (2025). A hybridized Pythagorean fuzzy AHP and WASPAS
+   method for airline new route selection: Case study of Turkish Airline. *Journal of Modelling in
+   Management*. https://doi.org/10.1108/JM2-07-2024-0222 (open access:
+   https://hdl.handle.net/20.500.12154/3206)
+2. Athab, M. (2024). *Airline new route selection with Pythagorean fuzzy AHP and MOORA methods: An
+   application for an airline* [Masterscriptie, Ibn Haldun University]. Ter controle.
+3. Ondernemersplein (Rijksoverheid). Hoge tarief vliegbelasting stijgt minder hard.
+   https://ondernemersplein.overheid.nl/wetswijzigingen/hoge-tarief-vliegbelasting-stijgt-minder-hard/
+4. OurAirports (public domain). https://ourairports.com/data/
 
 **Coördinaten**: uit het optionele tabblad *Airports* in je Excel (kolommen *IATA*, *Latitude*,
 *Longitude*, en optioneel *Country* (ISO-code, bijv. `ES`) en *Tax EUR*). Staat een luchthaven daar

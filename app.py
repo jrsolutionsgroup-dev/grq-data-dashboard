@@ -15,9 +15,7 @@ import streamlit as st
 import build_db
 from db import read_table, run_select, write_table
 from schema import TABLES, col_types, labels
-from scoring import (DIST_IDEAL_MAX, DIST_IDEAL_MIN, DIST_ZERO_MAX, DIST_ZERO_MIN, HEADROOM_FACTOR, TAX_BANDS,
-                     TAX_MAX, TAX_MIN, TAX_YEAR, WEIGHTS_BUSINESS, WEIGHTS_NON_BUSINESS, builtin_available,
-                     compute_scores)
+from scoring import DEFAULT_SETTINGS, TAX_YEAR, Settings, builtin_available, compute_scores
 
 ROOT = Path(__file__).parent
 ASSETS = ROOT / "assets"
@@ -207,12 +205,28 @@ def filter_frame(table: str, df: pd.DataFrame, key: str) -> pd.DataFrame:
     return df
 
 
+def current_settings() -> Settings:
+    return Settings.from_dict(st.session_state.get("settings"))
+
+
 def get_scores(data: dict) -> pd.DataFrame:
     return compute_scores(data["proposal_investigation"], data["route_competitors"],
-                          data["weighted_connectivity"], data["airport_choice"], data.get("airports"))
+                          data["weighted_connectivity"], data["airport_choice"], data.get("airports"),
+                          current_settings())
 
 
-WB, WN = WEIGHTS_BUSINESS, WEIGHTS_NON_BUSINESS
+SOURCES_MD = """
+**Bronnen**
+
+1. Koma, Ş., Kuşakcı, A. O., & Haji Amiri, M. (2025). A hybridized Pythagorean fuzzy AHP and WASPAS
+   method for airline new route selection: Case study of Turkish Airline. *Journal of Modelling in
+   Management*. [doi.org/10.1108/JM2-07-2024-0222](https://doi.org/10.1108/JM2-07-2024-0222) ·
+   [open access](https://hdl.handle.net/20.500.12154/3206)
+2. Athab, M. (2024). *Airline new route selection with Pythagorean fuzzy AHP and MOORA methods: An
+   application for an airline* [Masterscriptie, Ibn Haldun University]. Ter controle.
+3. Ondernemersplein (Rijksoverheid). [Hoge tarief vliegbelasting stijgt minder hard](https://ondernemersplein.overheid.nl/wetswijzigingen/hoge-tarief-vliegbelasting-stijgt-minder-hard/).
+4. [OurAirports](https://ourairports.com/data/) (public domain): luchthavencoördinaten.
+"""
 SCORE_PARTS = {  # kolom -> legenda
     "demand_pts": "Demand",
     "connectivity_pts": "Connectivity",
@@ -248,7 +262,7 @@ def score_chart(scores: pd.DataFrame) -> None:
 # ---------- navigatie ----------
 
 st.sidebar.markdown("### Navigatie")
-page = st.sidebar.radio("Pagina", ["Overzicht", "Route Potential Score", "Tabellen", "SQL-query", "Export"],
+page = st.sidebar.radio("Pagina", ["Overzicht", "Route Potential Score", "Tabellen", "SQL-query", "Export", "Instellingen"],
                         label_visibility="collapsed")
 st.sidebar.caption("Licht of donker: menu ⋮ rechtsboven › Settings › Theme")
 
@@ -327,6 +341,10 @@ elif page == "Route Potential Score":
                                     "Non-business: Demand, Headroom, Vliegbelasting en Afstand")
     data = {t: read_table(t, DB) for t in TABLES}
     scores = get_scores(data)
+    S = current_settings()
+    WB, WN = S.w_business, S.w_non_business
+    if S.to_dict() != DEFAULT_SETTINGS.to_dict():
+        st.info("Je gebruikt aangepaste instellingen. Terug naar de bronwaarden kan via **Instellingen**.")
     if scores.empty:
         st.info("Geen voorstellen gevonden in Proposal Investigation.")
     else:
@@ -369,29 +387,30 @@ elif page == "Route Potential Score":
                            file_name="route_potential_score.csv", mime="text/csv")
 
         with st.expander("Hoe wordt de score berekend?", expanded=True):
-            bands = " · ".join(
-                f"t/m {lim:,.0f} km: € {rate:.2f}".replace(",", ".") if lim != float("inf")
-                else f"daarboven: € {rate:.2f}" for lim, rate in TAX_BANDS)
-            nl = lambda n: f"{n:,}".replace(",", ".")
+            nl = lambda n: f"{n:,.0f}".replace(",", ".")
+            bands = (f"t/m {nl(S.tax_limit_low)} km: € {S.tax_low:.2f} · t/m {nl(S.tax_limit_mid)} km: "
+                     f"€ {S.tax_mid:.2f} · daarboven: € {S.tax_high:.2f}")
             st.markdown(f"""
-De formule hangt af van het **PAX Type** in Proposal Investigation.
+De formule hangt af van het **PAX Type** in Proposal Investigation. De gewichten zijn afgeleid uit
+de AHP-analyse van Koma e.a. (2025) [1]: de criteria die bij elk onderdeel horen zijn opgeteld en
+daarna geschaald naar 100%. Aanpassen kan via **Instellingen**.
 
-**Business:** Score = {WB['demand']:.2f} × Demand + {WB['connectivity']:.2f} × Connectivity + {WB['headroom']:.2f} × Market Headroom
+**Business:** Score = {WB['demand']:.3f} × Demand + {WB['connectivity']:.3f} × Connectivity + {WB['headroom']:.3f} × Market Headroom
 
-**Non-business:** Score = {WN['demand']:.2f} × Demand + {WN['headroom']:.2f} × Market Headroom + {WN['tax']:.2f} × Vliegbelasting + {WN['distance']:.2f} × Afstand
+**Non-business:** Score = {WN['demand']:.3f} × Demand + {WN['headroom']:.3f} × Market Headroom + {WN['tax']:.3f} × Vliegbelasting + {WN['distance']:.3f} × Afstand
 
 - **Catchment Demand**: de som van *PAX from catchment* in Route Competitors voor alle routings naar de
   bestemming, gedeeld door die van het hoogste voorstel (dat krijgt 100).
 - **Transfer Connectivity** (alleen business): het gemiddelde *Transfer Potential* over Mo t/m Su
   (zonder *AverageDay*) in Weighted Connectivity, voor de voorgestelde carrier(s) op die bestemming.
-- **Market Headroom**: `min((100% − Max Choice Prob) × {HEADROOM_FACTOR}, 100)`. *Max Choice Prob* is de
+- **Market Headroom**: `min((100% − Max Choice Prob) × {S.headroom_factor:g}, 100)`. *Max Choice Prob* is de
   hoogste kans in Airport Choice voor routes naar de bestemming, voor het PAX-type van het voorstel.
 - **Vliegbelasting** (alleen non-business): Nederlandse vliegbelasting {TAX_YEAR} per vertrekkende
-  passagier ({bands}). € {TAX_MIN:.2f} = 100 punten, € {TAX_MAX:.2f} = 0 punten. EU-bestemmingen vallen
+  passagier ({bands}). € {S.tax_low:.2f} = 100 punten, € {S.tax_high:.2f} = 0 punten. EU-bestemmingen vallen
   wettelijk altijd in het lage tarief; voor andere landen bepaalt de berekende afstand de klasse.
 - **Afstand** (alleen non-business): hemelsbrede afstand tussen vertrek- en aankomstluchthaven.
-  {nl(DIST_IDEAL_MIN)}–{nl(DIST_IDEAL_MAX)} km = 100 punten; daarbuiten lineair aflopend tot 0 punten bij
-  {nl(DIST_ZERO_MIN)} km en {nl(DIST_ZERO_MAX)} km.
+  {nl(S.dist_ideal_min)}–{nl(S.dist_ideal_max)} km = 100 punten; daarbuiten lineair aflopend tot 0 punten bij
+  {nl(S.dist_zero_min)} km en {nl(S.dist_zero_max)} km.
 
 Coördinaten komen uit het optionele tabblad *Airports* in je Excel (kolommen IATA, Latitude,
 Longitude, en eventueel Country en Tax EUR). Staat een luchthaven daar niet in, dan gebruikt de app
@@ -402,7 +421,7 @@ blok dat met *AverageDay* begint bij het voorstel op dezelfde plek in Proposal I
 """)
             for _, r in scores.iterrows():
                 demand = f"Demand {fmt(r['catchment_pax'], ',.0f')} PAX → {fmt(r['demand'])}"
-                head = (f"Headroom (100 − {fmt(r['max_choice_prob'], '.2f')}) × {HEADROOM_FACTOR} "
+                head = (f"Headroom (100 − {fmt(r['max_choice_prob'], '.2f')}) × {S.headroom_factor:g} "
                         f"= {fmt(r['headroom'])}")
                 if r["segment"] == "Business":
                     mid = (f"Connectivity {fmt(r['transfer_potential'], '.2f')} "
@@ -416,6 +435,7 @@ blok dat met *AverageDay* begint bij het voorstel op dezelfde plek in Proposal I
                              f"{r['distance_pts']:.2f}")
                     line = f"{demand} · {head} · {extra}"
                 st.markdown(f"**{r['route']}** ({r['segment']}): {line} → **{parts} = {r['score']:.1f}**")
+            st.markdown(SOURCES_MD)
 
 elif page == "Tabellen":
     table = st.sidebar.selectbox("Tabel", list(TABLES), format_func=lambda t: TABLES[t]["title"])
@@ -467,6 +487,134 @@ elif page == "SQL-query":
         except Exception as e:
             st.error(f"Fout in query: {e}")
 
+elif page == "Instellingen":
+    banner("Instellingen", "Gewichten en parameters van de Route Potential Score")
+    S = current_settings()
+    D = DEFAULT_SETTINGS
+    st.write("Standaard staan hier de waarden uit de bronnen. Wijzigingen gelden alleen in jouw sessie; "
+             "na het sluiten van het tabblad staan de bronwaarden weer klaar.")
+
+    def pct(label, value, default, key, help_text=None):
+        return st.number_input(label, 0.0, 100.0, round(value * 100, 1), 0.1, format="%.1f", key=key,
+                               help=(help_text + " · " if help_text else "") + f"Bronwaarde: {default * 100:.1f}%")
+
+    with st.form("settings_form"):
+        st.subheader("Gewichten business")
+        st.caption("Bron: Koma e.a. (2025) [1]. Demand 22,6 · Connectivity 20,8 · Headroom 9,0 → gedeeld door 52,4.")
+        c = st.columns(3)
+        with c[0]:
+            b_dem = pct("Demand (%)", S.w_business["demand"], D.w_business["demand"], "b_dem",
+                        "bevolking, inkomen, toerisme, economy- en business-passagiers")
+        with c[1]:
+            b_con = pct("Connectivity (%)", S.w_business["connectivity"], D.w_business["connectivity"], "b_con",
+                        "overstappende passagiers")
+        with c[2]:
+            b_hea = pct("Headroom (%)", S.w_business["headroom"], D.w_business["headroom"], "b_hea",
+                        "ticketprijs, aantal en frequentie van concurrenten")
+        st.caption(f"Totaal: **{b_dem + b_con + b_hea:.1f}%**")
+
+        st.subheader("Gewichten non-business")
+        st.caption("Bron: Koma e.a. (2025) [1]. Demand 22,6 · Headroom 9,0 · Routekosten 11,6 · "
+                   "Afstand × brandstof 31,4 → gedeeld door 74,6.")
+        c = st.columns(4)
+        with c[0]:
+            n_dem = pct("Demand (%)", S.w_non_business["demand"], D.w_non_business["demand"], "n_dem")
+        with c[1]:
+            n_hea = pct("Headroom (%)", S.w_non_business["headroom"], D.w_non_business["headroom"], "n_hea")
+        with c[2]:
+            n_tax = pct("Vliegbelasting (%)", S.w_non_business["tax"], D.w_non_business["tax"], "n_tax",
+                        "routekosten in [1]")
+        with c[3]:
+            n_dis = pct("Afstand (%)", S.w_non_business["distance"], D.w_non_business["distance"], "n_dis",
+                        "afstand × brandstof in [1]")
+        st.caption(f"Totaal: **{n_dem + n_hea + n_tax + n_dis:.1f}%**")
+
+        st.subheader("Market Headroom")
+        h_fac = st.number_input("Factor in min((100% − Max Choice Prob) × factor, 100)", 0.1, 20.0,
+                                float(S.headroom_factor), 0.1, help=f"Bronwaarde: {D.headroom_factor:g} "
+                                "(uit de oorspronkelijke opdracht, geen externe bron)")
+
+        st.subheader(f"Vliegbelasting ({TAX_YEAR})")
+        st.caption("Bron: Ondernemersplein (Rijksoverheid) [3].")
+        c = st.columns(5)
+        t_l1 = c[0].number_input("Grens laag (km)", 0.0, 20000.0, float(S.tax_limit_low), 100.0, format="%.0f")
+        t_l2 = c[1].number_input("Grens midden (km)", 0.0, 20000.0, float(S.tax_limit_mid), 100.0, format="%.0f")
+        t_lo = c[2].number_input("Tarief laag (€)", 0.0, 500.0, float(S.tax_low), 0.01, format="%.2f")
+        t_mi = c[3].number_input("Tarief midden (€)", 0.0, 500.0, float(S.tax_mid), 0.01, format="%.2f")
+        t_hi = c[4].number_input("Tarief hoog (€)", 0.0, 500.0, float(S.tax_high), 0.01, format="%.2f")
+
+        st.subheader("Afstand (non-business)")
+        st.caption("Eigen aanname, geen externe bron. Tussen de ideale grenzen 100 punten, daarbuiten "
+                   "lineair aflopend tot 0 punten.")
+        c = st.columns(4)
+        d_z1 = c[0].number_input("0 punten onder (km)", 0.0, 20000.0, float(S.dist_zero_min), 100.0, format="%.0f")
+        d_i1 = c[1].number_input("Ideaal vanaf (km)", 0.0, 20000.0, float(S.dist_ideal_min), 100.0, format="%.0f")
+        d_i2 = c[2].number_input("Ideaal tot (km)", 0.0, 20000.0, float(S.dist_ideal_max), 100.0, format="%.0f")
+        d_z2 = c[3].number_input("0 punten boven (km)", 0.0, 20000.0, float(S.dist_zero_max), 100.0, format="%.0f")
+
+        c = st.columns([1, 2, 3])
+        save = c[0].form_submit_button("Opslaan", type="primary")
+        save_scaled = c[1].form_submit_button("Opslaan en schalen naar 100%")
+
+    if save or save_scaled:
+        errors = []
+        bw = {"demand": b_dem, "connectivity": b_con, "headroom": b_hea}
+        nw = {"demand": n_dem, "headroom": n_hea, "tax": n_tax, "distance": n_dis}
+        for name, w in (("Business", bw), ("Non-business", nw)):
+            total = sum(w.values())
+            if total <= 0:
+                errors.append(f"{name}: de gewichten zijn samen 0%.")
+            elif not save_scaled and abs(total - 100) > 0.05:
+                errors.append(f"{name}: de gewichten tellen op tot {total:.1f}% in plaats van 100%. "
+                              "Pas ze aan of kies *Opslaan en schalen naar 100%*.")
+        if not t_l1 < t_l2:
+            errors.append("Vliegbelasting: de grens voor laag moet kleiner zijn dan de grens voor midden.")
+        if not t_lo <= t_mi <= t_hi:
+            errors.append("Vliegbelasting: de tarieven moeten oplopen (laag ≤ midden ≤ hoog).")
+        if not d_z1 < d_i1 <= d_i2 < d_z2:
+            errors.append("Afstand: de grenzen moeten oplopen (0 punten onder < ideaal vanaf ≤ ideaal tot "
+                          "< 0 punten boven).")
+        if errors:
+            for e in errors:
+                st.error(e)
+        else:
+            norm = lambda w: {k: v / sum(w.values()) for k, v in w.items()}
+            st.session_state.settings = Settings(
+                w_business=norm(bw), w_non_business=norm(nw), headroom_factor=h_fac,
+                tax_limit_low=t_l1, tax_limit_mid=t_l2, tax_low=t_lo, tax_mid=t_mi, tax_high=t_hi,
+                dist_ideal_min=d_i1, dist_ideal_max=d_i2, dist_zero_min=d_z1, dist_zero_max=d_z2,
+            ).to_dict()
+            st.toast("Instellingen opgeslagen")
+            st.rerun()
+
+    if st.button("Terug naar bronwaarden"):
+        st.session_state.settings = DEFAULT_SETTINGS.to_dict()
+        for k in ["b_dem", "b_con", "b_hea", "n_dem", "n_hea", "n_tax", "n_dis"]:
+            st.session_state.pop(k, None)
+        st.rerun()
+
+    with st.expander("Hoe zijn de gewichten afgeleid?"):
+        st.markdown("""
+Koma e.a. (2025) lieten negen experts van Turkish Airlines criteria voor nieuwe routes paarsgewijs
+vergelijken (AHP). De globale gewichten die bij de onderdelen van dit model horen:
+
+| Onderdeel | Criteria in de bron | Gewicht |
+|---|---|---|
+| Demand | bevolking 2,1 + inkomen 5,4 + toerisme 7,5 + economy 4,3 + business 3,3 | 22,6% |
+| Connectivity | overstappende passagiers | 20,8% |
+| Headroom | ticketprijs 1,2 + aantal concurrenten 2,3 + frequentie concurrenten 5,6 | 9,0% |
+| Vliegbelasting | routekosten | 11,6% |
+| Afstand | afstand × brandstof | 31,4% |
+
+Criteria die niet in de formule zitten (vracht 4,6%) vallen weg. De rest wordt per formule gedeeld
+door het totaal, zodat de gewichten samen 100% zijn.
+
+**Kanttekeningen:** de bron gaat over een netwerkmaatschappij met een hub, waar overstappers
+zwaarder wegen dan op een regionale luchthaven. Afstand is in de bron een kostenpost (korter is
+goedkoper); in dit model geldt een ideale bandbreedte.
+""")
+        st.markdown(SOURCES_MD)
+
 elif page == "Export":
     banner("Export", st.session_state.source)
     data = {t: read_table(t, DB) for t in TABLES}
@@ -482,6 +630,25 @@ elif page == "Export":
         ws.append(list(out.columns))
         for row in out.itertuples(index=False):
             ws.append([None if pd.isna(v) else v for v in row])
+        ws2 = wb.create_sheet("Instellingen score")
+        S = current_settings()
+        ws2.append(["Instelling", "Waarde", "Bron"])
+        src1, src3 = "Koma e.a. (2025), doi.org/10.1108/JM2-07-2024-0222", "Ondernemersplein, vliegbelasting 2027"
+        for k, v in S.w_business.items():
+            ws2.append([f"Gewicht business: {k} (%)", round(v * 100, 2), src1])
+        for k, v in S.w_non_business.items():
+            ws2.append([f"Gewicht non-business: {k} (%)", round(v * 100, 2), src1])
+        ws2.append(["Headroom-factor", S.headroom_factor, "Oorspronkelijke opdracht"])
+        for label, v in [("Belasting grens laag (km)", S.tax_limit_low), ("Belasting grens midden (km)", S.tax_limit_mid),
+                         ("Tarief laag (EUR)", S.tax_low), ("Tarief midden (EUR)", S.tax_mid),
+                         ("Tarief hoog (EUR)", S.tax_high)]:
+            ws2.append([label, v, src3])
+        for label, v in [("Afstand 0 punten onder (km)", S.dist_zero_min), ("Afstand ideaal vanaf (km)", S.dist_ideal_min),
+                         ("Afstand ideaal tot (km)", S.dist_ideal_max), ("Afstand 0 punten boven (km)", S.dist_zero_max)]:
+            ws2.append([label, v, "Eigen aanname"])
+        if S.to_dict() != DEFAULT_SETTINGS.to_dict():
+            ws2.append([])
+            ws2.append(["Let op: aangepaste instellingen, afwijkend van de bronwaarden."])
         buf = io.BytesIO(); wb.save(buf); excel = buf.getvalue()
     c1.download_button("Download alles als Excel", excel, file_name="grq-export.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
