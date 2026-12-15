@@ -96,6 +96,14 @@ class Settings:
     dist_ideal_max: float = 3500
     dist_zero_min: float = 500
     dist_zero_max: float = 7000
+    # Haalbaarheid (feasibility.py): eigen aannames, aan te passen in Instellingen
+    feas_score_good: float = 70      # Route Potential Score vanaf hier: voldoende
+    feas_score_min: float = 50       # onder deze score: niet feasible
+    feas_slf_good: float = 75        # MKmetric SLF % vanaf hier: voldoende
+    feas_slf_min: float = 60         # onder deze SLF %: niet feasible met het huidige voorstel
+    feas_hist_low: float = 50        # voorspelling t.o.v. historische piek: onder dit % = conservatief
+    feas_hist_high: float = 150      # boven dit % = optimistisch
+    feas_headroom_min: float = 40    # Headroom-score onder deze waarde: weinig marktruimte
 
     def to_dict(self) -> dict:
         return asdict(self)

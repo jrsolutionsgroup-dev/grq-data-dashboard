@@ -97,6 +97,28 @@ niet in, dan gebruikt de app de ingebouwde lijst `assets/airports.csv` (OurAirpo
 een kolom *Destination* in je Excel, dan wordt die gebruikt. Zo niet, dan hoort elk blok dat met
 *AverageDay* begint bij het voorstel op dezelfde plek in Proposal Investigation.
 
+## Haalbaarheid
+
+De pagina **Haalbaarheid** brengt per route alle gegevens uit het dashboard samen en geeft een
+concreet oordeel: **Feasible**, **Voorwaardelijk** of **Niet feasible**. De regels staan in
+`feasibility.py`.
+
+| Toets | ✅ ok | ⚠️ let op | ❌ niet ok |
+|---|---|---|---|
+| Bezettingsgraad (SLF, MKmetric) | ≥ 75% (of > 100%) | 60–75% | < 60% |
+| Route Potential Score | ≥ 70 | 50–70 | < 50 |
+| Marktruimte (Headroom) | ≥ 40 | < 40 | – |
+| Historische toets (voorspelling / piek GRQ) | 50–150% | daarbuiten | – |
+| Schiphol-markt (leakage-trend) | groeit | krimpt | – |
+
+- **Niet feasible:** bezettingsgraad of score is ❌.
+- **Feasible:** bezettingsgraad en score zijn ✅ en geen toets is ⚠️ of ❌.
+- **Voorwaardelijk:** alle andere gevallen. Toetsen zonder gegevens (➖) tellen niet mee.
+
+Per route rekent de app ook uit wat nodig is om 75% bezetting te halen: het aantal vluchten met het
+huidige toestel, of het aantal stoelen per vlucht bij de huidige frequentie. De drempels zijn eigen
+aannames en aan te passen in **Instellingen**. Het oordeel staat ook in de Excel-export.
+
 ## Schiphol Leakage
 
 De pagina **Schiphol Leakage** toont hoeveel passagiers uit de GRQ-catchment via Schiphol naar de
@@ -173,6 +195,7 @@ worden gefilterd op de bestemmingen uit Proposal Investigation.
 | `db.py` | Lezen en schrijven van de database |
 | `leakage.py` | Inlezen van de Schiphol-leakage en aanvullen van test.xlsx |
 | `historic.py` | Inlezen van de historische GRQ-data en aanvullen van test.xlsx |
+| `feasibility.py` | Haalbaarheidsoordeel per route |
 | `assets/` | HvA-logo in wit en paars, en `airports.csv` met luchthavencoördinaten |
 | `.streamlit/config.toml` | Kleuren en lettertype, licht en donker |
 

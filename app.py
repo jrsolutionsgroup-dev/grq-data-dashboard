@@ -16,6 +16,7 @@ import streamlit as st
 import build_db
 from db import ensure_tables, read_table, run_select, write_table
 from schema import TABLES, col_types, labels
+import feasibility
 import historic
 import leakage
 from scoring import DEFAULT_SETTINGS, TAX_YEAR, Settings, builtin_available, compute_scores
@@ -321,7 +322,7 @@ def score_chart(scores: pd.DataFrame) -> None:
 # ---------- navigatie ----------
 
 st.sidebar.markdown("### Navigatie")
-page = st.sidebar.radio("Pagina", ["Overzicht", "Route Potential Score", "Schiphol Leakage", "Historische vergelijking", "Tabellen", "SQL-query", "Export", "Instellingen"],
+page = st.sidebar.radio("Pagina", ["Overzicht", "Haalbaarheid", "Route Potential Score", "Schiphol Leakage", "Historische vergelijking", "Tabellen", "SQL-query", "Export", "Instellingen"],
                         label_visibility="collapsed")
 st.sidebar.caption("Licht of donker: menu ⋮ rechtsboven › Settings › Theme")
 
@@ -347,10 +348,12 @@ if page == "Overzicht":
     banner("GRQ Route Database", f"Route-analyse · {st.session_state.source}")
     data = {t: read_table(t, DB) for t in TABLES}
 
-    cols = st.columns(3)
     shown_tables = [(t, df) for t, df in data.items() if not (TABLES[t].get("optional") and df.empty)]
-    for i, (t, df) in enumerate(shown_tables):
-        cols[i % 3].metric(TABLES[t]["title"], f"{len(df)} rijen")
+    with st.expander(f"Ingelezen gegevens ({len(shown_tables)} tabellen, "
+                     f"{sum(len(df) for _, df in shown_tables)} rijen)", expanded=False):
+        cols = st.columns(3)
+        for i, (t, df) in enumerate(shown_tables):
+            cols[i % 3].metric(TABLES[t]["title"], f"{len(df)} rijen")
 
     scores = get_scores(data)
     if len(scores):
@@ -395,6 +398,73 @@ if page == "Overzicht":
                       color=LINE_PALETTE[: len(pivot.columns)])
     else:
         st.caption("Geen gegevens.")
+
+elif page == "Haalbaarheid":
+    banner("Haalbaarheid", "Alle gegevens per route samengebracht in één oordeel")
+    data = {t: read_table(t, DB) for t in TABLES}
+    scores = get_scores(data)
+    S = current_settings()
+    show_weight_warnings()
+    if scores.empty:
+        st.info("Geen voorstellen gevonden in Proposal Investigation.")
+    else:
+        results = feasibility.assess(scores, data["estimated_loadfactors"], data["historic_grq"],
+                                     data["schiphol_leakage"], S)
+        ICON = {feasibility.OK: "✅", feasibility.WARN: "⚠️", feasibility.FAIL: "❌", feasibility.NA: "➖"}
+        BOX = {feasibility.FEASIBLE: st.success, feasibility.CONDITIONAL: st.warning,
+               feasibility.NOT_FEASIBLE: st.error}
+
+        st.subheader("Samenvatting")
+        summary = pd.DataFrame([{
+            "Route": r["route"], "City": r["city"], "Segment": r["segment"], "Oordeel": r["verdict"],
+            "Score": r["score"], "SLF %": r["slf"], "Pax (MKmetric)": r["all_pax"],
+            **{name: ICON[res] for name, res, _ in r["checks"]},
+        } for r in results])
+        st.dataframe(summary, hide_index=True, width="stretch", column_config={
+            "Score": st.column_config.NumberColumn(format="%.1f"),
+            "SLF %": st.column_config.NumberColumn(format="%.1f"),
+            "Pax (MKmetric)": st.column_config.NumberColumn(format="%d"),
+        })
+        st.download_button("Download samenvatting (CSV)", summary.to_csv(index=False).encode("utf-8"),
+                           file_name="haalbaarheid.csv", mime="text/csv")
+
+        for r in results:
+            with st.container(border=True):
+                head = f"**{r['route']} · {r['city'] or ''}** ({r['segment']}): **{r['verdict']}**"
+                BOX[r["verdict"]](head)
+                c = st.columns(5)
+                c[0].metric("Score", feasibility.nl(r["score"], 1))
+                c[1].metric("SLF", "–" if r["slf"] is None else feasibility.nl(r["slf"], 1) + "%")
+                c[2].metric("Passagiers", feasibility.nl(r["all_pax"]))
+                c[3].metric("Vluchten", feasibility.nl(r["flights"]))
+                c[4].metric("Stoelen", feasibility.nl(r["capacity"]))
+                st.markdown("\n".join(f"- {ICON[res]} **{name}**: {txt}" for name, res, txt in r["checks"]))
+                if r["advice"]:
+                    st.markdown(f"**Wat is nodig:** {r['advice']}")
+
+        with st.expander("Hoe wordt het oordeel bepaald?"):
+            st.markdown(f"""
+Het oordeel gebruikt **alleen gegevens uit het dashboard**: Estimated Loadfactors (MKmetric), de Route
+Potential Score, Airport Choice, de historische GRQ-data en de Schiphol-leakage.
+
+| Toets | ✅ ok | ⚠️ let op | ❌ niet ok |
+|---|---|---|---|
+| Bezettingsgraad (SLF) | ≥ {feasibility.nl(S.feas_slf_good)}% (of > 100%) | {feasibility.nl(S.feas_slf_min)}–{feasibility.nl(S.feas_slf_good)}% | < {feasibility.nl(S.feas_slf_min)}% |
+| Route Potential Score | ≥ {feasibility.nl(S.feas_score_good)} | {feasibility.nl(S.feas_score_min)}–{feasibility.nl(S.feas_score_good)} | < {feasibility.nl(S.feas_score_min)} |
+| Marktruimte (Headroom) | ≥ {feasibility.nl(S.feas_headroom_min)} | < {feasibility.nl(S.feas_headroom_min)} | – |
+| Historische toets | voorspelling {feasibility.nl(S.feas_hist_low)}–{feasibility.nl(S.feas_hist_high)}% van de piek | daarbuiten | – |
+| Schiphol-markt | leakage groeit | leakage krimpt | – |
+
+- **Niet feasible:** bezettingsgraad of score is ❌.
+- **Feasible:** bezettingsgraad en score zijn ✅ en geen enkele toets is ⚠️ of ❌.
+- **Voorwaardelijk:** alle andere gevallen.
+- ➖ betekent dat er geen gegevens zijn; dat telt niet mee.
+
+**Wat is nodig** rekent terug hoeveel vluchten (met het huidige toestel) of hoeveel stoelen per vlucht
+(bij de huidige frequentie) nodig zijn om {feasibility.nl(S.feas_slf_good)}% bezetting te halen.
+
+De drempels zijn eigen aannames, geen externe norm. Je kunt ze aanpassen via **Instellingen**.
+""")
 
 elif page == "Route Potential Score":
     banner("Route Potential Score", "Business: Demand, Connectivity en Headroom · "
@@ -823,6 +893,18 @@ elif page == "Instellingen":
         d_i2 = c[2].number_input("Ideaal tot (km)", 0.0, 20000.0, float(S.dist_ideal_max), 100.0, format="%.0f")
         d_z2 = c[3].number_input("0 punten boven (km)", 0.0, 20000.0, float(S.dist_zero_max), 100.0, format="%.0f")
 
+        st.subheader("Haalbaarheid (drempels)")
+        st.caption("Eigen aannames, geen externe bron. Bepalen het oordeel op de pagina Haalbaarheid.")
+        c = st.columns(4)
+        f_sg = c[0].number_input("Score voldoende vanaf", 0.0, 100.0, float(S.feas_score_good), 1.0, format="%.0f")
+        f_sm = c[1].number_input("Score niet feasible onder", 0.0, 100.0, float(S.feas_score_min), 1.0, format="%.0f")
+        f_lg = c[2].number_input("SLF voldoende vanaf (%)", 0.0, 200.0, float(S.feas_slf_good), 1.0, format="%.0f")
+        f_lm = c[3].number_input("SLF niet feasible onder (%)", 0.0, 200.0, float(S.feas_slf_min), 1.0, format="%.0f")
+        c = st.columns(4)
+        f_hl = c[0].number_input("Historisch conservatief onder (%)", 0.0, 1000.0, float(S.feas_hist_low), 5.0, format="%.0f")
+        f_hh = c[1].number_input("Historisch optimistisch boven (%)", 0.0, 1000.0, float(S.feas_hist_high), 5.0, format="%.0f")
+        f_hm = c[2].number_input("Headroom minimaal", 0.0, 100.0, float(S.feas_headroom_min), 1.0, format="%.0f")
+
         c = st.columns([1, 2, 3])
         save = c[0].form_submit_button("Opslaan", type="primary")
         save_scaled = c[1].form_submit_button("Opslaan en schalen naar 100%")
@@ -839,6 +921,12 @@ elif page == "Instellingen":
             errors.append("Vliegbelasting: de grens voor laag moet kleiner zijn dan de grens voor midden.")
         if not t_lo <= t_mi <= t_hi:
             errors.append("Vliegbelasting: de tarieven moeten oplopen (laag ≤ midden ≤ hoog).")
+        if not f_sm <= f_sg:
+            errors.append("Haalbaarheid: 'score niet feasible onder' moet ≤ 'score voldoende vanaf' zijn.")
+        if not f_lm <= f_lg:
+            errors.append("Haalbaarheid: 'SLF niet feasible onder' moet ≤ 'SLF voldoende vanaf' zijn.")
+        if not f_hl <= f_hh:
+            errors.append("Haalbaarheid: de historische ondergrens moet ≤ de bovengrens zijn.")
         if not d_z1 < d_i1 <= d_i2 < d_z2:
             errors.append("Afstand: de grenzen moeten oplopen (0 punten onder < ideaal vanaf ≤ ideaal tot "
                           "< 0 punten boven).")
@@ -854,6 +942,8 @@ elif page == "Instellingen":
                 w_business=norm(bw), w_non_business=norm(nw), headroom_factor=h_fac,
                 tax_limit_low=t_l1, tax_limit_mid=t_l2, tax_low=t_lo, tax_mid=t_mi, tax_high=t_hi,
                 dist_ideal_min=d_i1, dist_ideal_max=d_i2, dist_zero_min=d_z1, dist_zero_max=d_z2,
+                feas_score_good=f_sg, feas_score_min=f_sm, feas_slf_good=f_lg, feas_slf_min=f_lm,
+                feas_hist_low=f_hl, feas_hist_high=f_hh, feas_headroom_min=f_hm,
             ).to_dict()
             st.toast("Instellingen opgeslagen")
             st.rerun()
@@ -901,6 +991,14 @@ elif page == "Export":
         ws.append(list(out.columns))
         for row in out.itertuples(index=False):
             ws.append([None if pd.isna(v) else v for v in row])
+        ws3 = wb.create_sheet("Haalbaarheid")
+        ws3.append(["Route", "City", "Segment", "Oordeel", "Score", "SLF %", "Pax (MKmetric)", "Toets",
+                    "Resultaat", "Toelichting", "Wat is nodig"])
+        for r in feasibility.assess(scores, data["estimated_loadfactors"], data["historic_grq"],
+                                    data["schiphol_leakage"], current_settings()):
+            for j, (name, res, txt) in enumerate(r["checks"]):
+                ws3.append([r["route"], r["city"], r["segment"], r["verdict"], r["score"], r["slf"], r["all_pax"],
+                            name, res, txt, r["advice"] if j == 0 else None])
         ws2 = wb.create_sheet("Instellingen score")
         S = current_settings()
         ws2.append(["Instelling", "Waarde", "Bron"])
