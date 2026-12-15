@@ -13,7 +13,7 @@ Open Sans), met lichte en donkere modus. By JR Aviation Solutions.
 1. Open de app en klik in de zijbalk op **Upload**. Kies je Excel-bestand (.xlsx).
 2. Het bestand moet deze tabbladen hebben (hoofdletters en spaties maken niet uit):
    *Proposal Investigation, Airport Choice, Route Competitors, Surface Leakage,
-   Weighted Connectivity, Estimated Loadfactors%*, en optioneel *Airports*.
+   Weighted Connectivity, Estimated Loadfactors%*, en optioneel *Airports* en *Schiphol Leakage*.
    Download **Leeg sjabloon** in de zijbalk voor de juiste kolomkoppen.
 3. Ontbreekt een tabblad of kolom, dan meldt de app dat en blijft dat onderdeel leeg.
 
@@ -70,7 +70,10 @@ in dit model geldt een ideale bandbreedte.
 
 Op de pagina **Instellingen** in de app kun je alle getallen aanpassen: de gewichten, de
 headroom-factor, de belastingtarieven en de afstandsgrenzen. De app controleert of de gewichten
-samen 100% zijn (of schaalt ze daarnaar), en met **Terug naar bronwaarden** zet je alles terug.
+samen 100% zijn. Is dat niet zo, dan kun je toch opslaan, maar krijg je op de pagina's Overzicht,
+Route Potential Score en Instellingen een melding dat de uitkomst kan afwijken van een realistische
+score. Met **Opslaan en schalen naar 100%** rekent de app de gewichten om, en met **Terug naar
+bronwaarden** zet je alles terug.
 Wijzigingen gelden alleen in jouw sessie. De Excel-export bevat een tabblad *Instellingen score* met
 de gebruikte waarden en hun bron.
 
@@ -94,6 +97,34 @@ niet in, dan gebruikt de app de ingebouwde lijst `assets/airports.csv` (OurAirpo
 een kolom *Destination* in je Excel, dan wordt die gebruikt. Zo niet, dan hoort elk blok dat met
 *AverageDay* begint bij het voorstel op dezelfde plek in Proposal Investigation.
 
+## Schiphol Leakage
+
+De pagina **Schiphol Leakage** toont hoeveel passagiers uit de GRQ-catchment via Schiphol naar de
+voorgestelde bestemmingen vliegen (Schiphol Continu Onderzoek, True OD, one-way). Per bestemming en
+per jaar staan Total, Business en Leisure, letterlijk uit het leakage-bestand. De leakage telt
+niet mee in de Route Potential Score.
+
+- **Alleen bestemmingen uit Proposal Investigation** worden meegenomen.
+- **De bestemming komt uit de eerste kolom** (*Airport of destination*) van elk tabblad `GRQ <jaar>`.
+  In 2025 staat daar een code (`AGP-Malaga`), in eerdere jaren een naam (`Copenhagen/Kastrup`).
+  De app koppelt die namen aan de IATA-code via de luchthavenlijst en de *City* uit Proposal Investigation.
+- **Business/Leisure:** 2019 en 2022 = NL + non-NL; 2023 = kolommen *Business*/*Leisure*;
+  2024 en 2025 = *Business (ow)*/*Leisure (ow)*.
+- **Steden met meerdere luchthavens (bijv. London):** standaard telt alleen de luchthaven zelf
+  (bijv. *London/Heathrow*). Met de schakelaar **Stadsgebied meenemen** gebruikt de app het hele
+  gebied (*London/all airports* of *LON-All airports*). Heeft een jaar daar geen rij voor (2019, 2022),
+  dan is het gebied berekend als som van de losse luchthavens; dat staat in de kolom *Note*.
+
+**Twee manieren om de leakage in te lezen:**
+1. **Tabblad *Schiphol Leakage* in je test-Excel.** Maak dat tabblad met
+   `python leakage.py test.xlsx leakage.xlsx uitvoer.xlsx`.
+2. **Het leakage-bestand apart uploaden** via *Schiphol leakage-Excel (optioneel)* in de zijbalk.
+   Dat vervangt het tabblad uit je test-Excel zolang het bestand in de uploader staat.
+
+**Let op:** de leakage-data is volgens het bestand *alleen voor intern gebruik*. Zet het
+leakage-bestand en een test-Excel met het tabblad *Schiphol Leakage* niet in een openbare
+GitHub-repository.
+
 ## Wat er bij het inlezen gebeurt
 
 - Kolomnamen worden omgezet naar `kleine_letters_met_underscores`.
@@ -110,6 +141,7 @@ een kolom *Destination* in je Excel, dan wordt die gebruikt. Zo niet, dan hoort 
 | `schema.py` | Beschrijving van de tabbladen en kolommen |
 | `build_db.py` | Zet een Excel-bestand om naar een SQLite-database |
 | `db.py` | Lezen en schrijven van de database |
+| `leakage.py` | Inlezen van de Schiphol-leakage en aanvullen van test.xlsx |
 | `assets/` | HvA-logo in wit en paars, en `airports.csv` met luchthavencoördinaten |
 | `.streamlit/config.toml` | Kleuren en lettertype, licht en donker |
 

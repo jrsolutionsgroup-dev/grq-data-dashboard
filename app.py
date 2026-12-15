@@ -15,6 +15,7 @@ import streamlit as st
 import build_db
 from db import read_table, run_select, write_table
 from schema import TABLES, col_types, labels
+import leakage
 from scoring import DEFAULT_SETTINGS, TAX_YEAR, Settings, builtin_available, compute_scores
 
 ROOT = Path(__file__).parent
@@ -146,7 +147,7 @@ komen uit het Excel-bestand dat je uploadt.
 
 1. Klik in de zijbalk op **Upload** en kies je Excel-bestand (.xlsx).
 2. Het bestand moet deze tabbladen hebben (hoofdletters en spaties maken niet uit):
-""" + "\n".join(f"   - **{spec['sheet']}**" + (" (optioneel: eigen coördinaten en tarieven)" if spec.get("optional") else "")
+""" + "\n".join(f"   - **{spec['sheet']}**" + (" (optioneel)" if spec.get("optional") else "")
                 for spec in TABLES.values()) + """
 
 Twijfel je over de kolomkoppen? Download dan het **lege sjabloon** in de zijbalk.
@@ -157,6 +158,30 @@ het tabblad, dan is alles weer leeg.
     st.stop()
 
 DB = Path(DB)
+
+# Optioneel: Schiphol-leakage-bestand. Vervangt het tabblad 'Schiphol Leakage' uit de test-Excel.
+leak_up = st.sidebar.file_uploader("Schiphol leakage-Excel (optioneel)", type=["xlsx"], key="leak_upload",
+                                   help="Alleen de bestemmingen uit Proposal Investigation worden overgenomen. "
+                                        "Zonder dit bestand gebruikt de app het tabblad Schiphol Leakage uit je "
+                                        "test-Excel, als dat er is.")
+leak_key = (str(DB), leak_up.file_id if leak_up is not None else None)
+if leak_up is not None and st.session_state.get("leak_key") != leak_key:
+    try:
+        props = read_table("proposal_investigation", DB)
+        df_leak, leak_report = leakage.extract_for_proposals(
+            leakage.parse_workbook(io.BytesIO(leak_up.getvalue())), props)
+        write_table("schiphol_leakage", leakage.to_db_frame(df_leak), DB)
+        st.session_state.update(leak_key=leak_key, leak_report=leak_report, leak_source=leak_up.name)
+    except Exception as e:
+        st.session_state.update(leak_key=leak_key, leak_report=None, leak_source=None)
+        st.sidebar.error(f"Kon het leakage-bestand niet inlezen: {e}")
+elif leak_up is None and st.session_state.get("leak_source"):
+    # Leakage-bestand verwijderd: terug naar het tabblad uit de test-Excel
+    try:
+        build_db.build_table(io.BytesIO(uploaded.getvalue()), DB, "schiphol_leakage")
+    except Exception:
+        write_table("schiphol_leakage", pd.DataFrame(), DB)
+    st.session_state.update(leak_key=None, leak_report=None, leak_source=None)
 
 
 # ---------- hulpfuncties ----------
@@ -215,6 +240,24 @@ def get_scores(data: dict) -> pd.DataFrame:
                           current_settings())
 
 
+def weight_warnings(S: Settings) -> list[str]:
+    """Meldingen als de gewichten van een formule samen niet 100% zijn."""
+    msgs = []
+    for name, w in (("business", S.w_business), ("non-business", S.w_non_business)):
+        total = sum(w.values()) * 100
+        if abs(total - 100) > 0.05:
+            richting = "meer dan" if total > 100 else "minder dan"
+            msgs.append(f"De gewichten voor **{name}** tellen op tot **{total:.1f}%**, {richting} 100%. "
+                        "De uitkomst kan daardoor afwijken van een realistische score"
+                        + (" en boven de 100 punten uitkomen." if total > 100 else "."))
+    return msgs
+
+
+def show_weight_warnings() -> None:
+    for m in weight_warnings(current_settings()):
+        st.warning(m, icon="⚠️")
+
+
 SOURCES_MD = """
 **Bronnen**
 
@@ -262,7 +305,7 @@ def score_chart(scores: pd.DataFrame) -> None:
 # ---------- navigatie ----------
 
 st.sidebar.markdown("### Navigatie")
-page = st.sidebar.radio("Pagina", ["Overzicht", "Route Potential Score", "Tabellen", "SQL-query", "Export", "Instellingen"],
+page = st.sidebar.radio("Pagina", ["Overzicht", "Route Potential Score", "Schiphol Leakage", "Tabellen", "SQL-query", "Export", "Instellingen"],
                         label_visibility="collapsed")
 st.sidebar.caption("Licht of donker: menu ⋮ rechtsboven › Settings › Theme")
 
@@ -296,6 +339,7 @@ if page == "Overzicht":
     scores = get_scores(data)
     if len(scores):
         st.subheader("Route Potential Score")
+        show_weight_warnings()
         score_cols = st.columns(min(len(scores), 4))
         for i, r in scores.head(4).iterrows():
             score_cols[i].metric(f"#{i + 1} {r['route']} · {r['city'] or ''}", f"{r['score']:.1f} pts")
@@ -345,6 +389,7 @@ elif page == "Route Potential Score":
     WB, WN = S.w_business, S.w_non_business
     if S.to_dict() != DEFAULT_SETTINGS.to_dict():
         st.info("Je gebruikt aangepaste instellingen. Terug naar de bronwaarden kan via **Instellingen**.")
+    show_weight_warnings()
     if scores.empty:
         st.info("Geen voorstellen gevonden in Proposal Investigation.")
     else:
@@ -437,6 +482,92 @@ blok dat met *AverageDay* begint bij het voorstel op dezelfde plek in Proposal I
                 st.markdown(f"**{r['route']}** ({r['segment']}): {line} → **{parts} = {r['score']:.1f}**")
             st.markdown(SOURCES_MD)
 
+elif page == "Schiphol Leakage":
+    banner("Schiphol Leakage", "Passagiers uit de GRQ-catchment die via Schiphol vliegen (True OD, one-way)")
+    leak = read_table("schiphol_leakage", DB)
+    source = st.session_state.get("leak_source") or "tabblad Schiphol Leakage in " + st.session_state.source
+    if leak.empty:
+        st.info("Er is geen leakage-data. Upload het Schiphol leakage-bestand in de zijbalk, of voeg een tabblad "
+                "**Schiphol Leakage** toe aan je Excel.")
+    else:
+        st.caption(f"Bron: {source}. Schiphol Continu Onderzoek, alleen voor intern gebruik. Alleen bestemmingen "
+                   "uit Proposal Investigation.")
+        has_area = (leak["type"] == leakage.TYPE_AREA).any()
+        use_area = st.toggle("Stadsgebied meenemen (bijv. LON-All airports) in plaats van de losse luchthaven",
+                             value=st.session_state.get("leak_area", False), disabled=not has_area,
+                             help="Standaard telt alleen de luchthaven zelf. Aan: voor bestemmingen in een stad "
+                                  "met meerdere luchthavens telt het hele stadsgebied.")
+        st.session_state.leak_area = use_area
+        if not has_area:
+            st.caption("Geen van de bestemmingen ligt in een stad met meerdere luchthavens in de data.")
+
+        # Per bestemming en jaar één rij: stadsgebied als dat aan staat en bestaat, anders de luchthaven
+        leak = leak.sort_values(["destination", "year", "type"])
+        if use_area:
+            area_keys = set(zip(leak.loc[leak["type"] == leakage.TYPE_AREA, "destination"],
+                                leak.loc[leak["type"] == leakage.TYPE_AREA, "year"]))
+            keep = leak.apply(lambda r: (r["type"] == leakage.TYPE_AREA) == ((r["destination"], r["year"]) in area_keys),
+                              axis=1)
+        else:
+            keep = leak["type"] == leakage.TYPE_AIRPORT
+        view = leak[keep].copy()
+
+        years = sorted(view["year"].dropna().astype(int).unique())
+        latest = years[-1] if years else None
+        if latest:
+            last = view[view["year"] == latest].set_index("destination")
+            cols = st.columns(min(len(last), 4) or 1)
+            for i, (code, r) in enumerate(last.head(4).iterrows()):
+                prev = view[(view["destination"] == code) & (view["year"] < latest)].sort_values("year").tail(1)
+                delta = None
+                if len(prev) and prev["total_ow"].iloc[0]:
+                    delta = f"{(r['total_ow'] / prev['total_ow'].iloc[0] - 1) * 100:+.0f}% t.o.v. {int(prev['year'].iloc[0])}"
+                cols[i].metric(f"{code} · {latest}", f"{r['total_ow']:,.0f}".replace(",", "."), delta=delta)
+
+        st.subheader("Totaal per jaar (one-way)")
+        pivot = view.pivot_table(index="year", columns="destination", values="total_ow", aggfunc="sum")
+        pivot.index = pivot.index.astype(str)
+        st.line_chart(pivot, x_label="", y_label="Passagiers (one-way)",
+                      color=LINE_PALETTE[: len(pivot.columns)])
+
+        left, right = st.columns(2)
+        with left:
+            st.subheader("Business en leisure")
+            year = st.selectbox("Jaar", years[::-1], key="leak_year")
+            yv = view[view["year"] == year].set_index("destination")[["business_ow", "leisure_ow"]]
+            st.bar_chart(yv.rename(columns={"business_ow": "Business", "leisure_ow": "Leisure"}),
+                         stack=True, color=[CHART, "#B9B3E0" if not DARK else "#6E5FD0"], x_label="",
+                         y_label="Passagiers (one-way)")
+        with right:
+            st.subheader("Aandeel business")
+            share = (view.assign(share=view["business_ow"] / view["total_ow"] * 100)
+                     .pivot_table(index="year", columns="destination", values="share"))
+            share.index = share.index.astype(str)
+            st.line_chart(share, x_label="", y_label="% business", color=LINE_PALETTE[: len(share.columns)])
+
+        st.subheader("Gegevens")
+        table_view = view.drop(columns="id")
+        if table_view["note"].fillna("").astype(str).str.strip().eq("").all():
+            table_view = table_view.drop(columns="note")
+        st.dataframe(table_view, hide_index=True, width="stretch", column_config={
+            **{k: v for k, v in labels("schiphol_leakage").items()},
+            "year": st.column_config.NumberColumn("Year", format="%d"),
+            "total_ow": st.column_config.NumberColumn("Total (OW)", format="%.0f"),
+            "business_ow": st.column_config.NumberColumn("Business (OW)", format="%.0f"),
+            "leisure_ow": st.column_config.NumberColumn("Leisure (OW)", format="%.0f"),
+        })
+
+        rep = st.session_state.get("leak_report")
+        if rep:
+            missing = {c: r["years_missing"] for c, r in rep.items() if r["years_missing"]}
+            if missing:
+                st.warning("Niet gevonden in het leakage-bestand: " + "; ".join(
+                    f"{c} ({', '.join(map(str, y))})" for c, y in missing.items()))
+        props = read_table("proposal_investigation", DB)["arrival"].dropna().str.upper().unique()
+        absent = sorted(set(props) - set(view["destination"]))
+        if absent:
+            st.caption("Geen leakage-data voor: " + ", ".join(absent))
+
 elif page == "Tabellen":
     table = st.sidebar.selectbox("Tabel", list(TABLES), format_func=lambda t: TABLES[t]["title"])
     banner(TABLES[table]["title"], st.session_state.source)
@@ -493,6 +624,7 @@ elif page == "Instellingen":
     D = DEFAULT_SETTINGS
     st.write("Standaard staan hier de waarden uit de bronnen. Wijzigingen gelden alleen in jouw sessie; "
              "na het sluiten van het tabblad staan de bronwaarden weer klaar.")
+    show_weight_warnings()
 
     def pct(label, value, default, key, help_text=None):
         return st.number_input(label, 0.0, 100.0, round(value * 100, 1), 0.1, format="%.1f", key=key,
@@ -564,9 +696,6 @@ elif page == "Instellingen":
             total = sum(w.values())
             if total <= 0:
                 errors.append(f"{name}: de gewichten zijn samen 0%.")
-            elif not save_scaled and abs(total - 100) > 0.05:
-                errors.append(f"{name}: de gewichten tellen op tot {total:.1f}% in plaats van 100%. "
-                              "Pas ze aan of kies *Opslaan en schalen naar 100%*.")
         if not t_l1 < t_l2:
             errors.append("Vliegbelasting: de grens voor laag moet kleiner zijn dan de grens voor midden.")
         if not t_lo <= t_mi <= t_hi:
@@ -578,7 +707,10 @@ elif page == "Instellingen":
             for e in errors:
                 st.error(e)
         else:
-            norm = lambda w: {k: v / sum(w.values()) for k, v in w.items()}
+            if save_scaled:
+                norm = lambda w: {k: v / sum(w.values()) for k, v in w.items()}
+            else:  # precies zo opslaan als ingevuld, ook als het totaal geen 100% is
+                norm = lambda w: {k: v / 100 for k, v in w.items()}
             st.session_state.settings = Settings(
                 w_business=norm(bw), w_non_business=norm(nw), headroom_factor=h_fac,
                 tax_limit_low=t_l1, tax_limit_mid=t_l2, tax_low=t_lo, tax_mid=t_mi, tax_high=t_hi,

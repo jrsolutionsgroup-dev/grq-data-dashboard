@@ -108,6 +108,23 @@ TABLES = {
             ("Tax EUR", "tax_eur", "Vliegbelasting (EUR)", "real"),
         ],
     },
+    # Optioneel tabblad: Schiphol-leakage voor de bestemmingen uit Proposal Investigation.
+    # Wordt gevuld door leakage.py (of door het leakage-bestand in de app te uploaden).
+    "schiphol_leakage": {
+        "sheet": "Schiphol Leakage",
+        "title": "Schiphol Leakage (optioneel)",
+        "optional": True,
+        "columns": [
+            ("Destination", "destination", "Destination", "text"),
+            ("Year", "year", "Year", "int"),
+            ("Airport of destination", "airport_of_destination", "Airport of destination", "text"),
+            ("Type", "type", "Type", "text"),
+            ("Total (OW)", "total_ow", "Total (OW)", "real"),
+            ("Business (OW)", "business_ow", "Business (OW)", "real"),
+            ("Leisure (OW)", "leisure_ow", "Leisure (OW)", "real"),
+            ("Note", "note", "Note", "text"),
+        ],
+    },
 }
 
 SQL_TYPES = {"text": "TEXT", "int": "INTEGER", "real": "REAL", "time": "TEXT"}

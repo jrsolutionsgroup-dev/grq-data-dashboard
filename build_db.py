@@ -15,7 +15,7 @@ import pandas as pd
 from db import connect, create_table, write_table
 from schema import TABLES
 
-OPTIONAL_COLUMNS = {"destination", "country", "tax_eur"}  # mag ontbreken in de Excel; wordt dan afgeleid
+OPTIONAL_COLUMNS = {"destination", "country", "tax_eur", "note"}  # mag ontbreken in de Excel; wordt dan afgeleid
 
 
 def _key(name) -> str:
@@ -103,6 +103,19 @@ def build(xlsx, out_path: Path) -> dict:
         write_table(table, df, out_path)
         report[table] = {"rows": len(df), "sheet_found": True, "missing": missing}
     return report
+
+
+def build_table(xlsx, out_path: Path, table: str) -> int:
+    """Bouwt één tabel opnieuw op uit de Excel (leeg als het tabblad ontbreekt)."""
+    sheets = pd.read_excel(xlsx, sheet_name=None)
+    raw = {_key(n): df for n, df in sheets.items()}.get(_key(TABLES[table]["sheet"]))
+    if raw is None:
+        with connect(out_path) as con:
+            create_table(con, table)
+        return 0
+    df, _ = clean(table, raw)
+    write_table(table, df, out_path)
+    return len(df)
 
 
 if __name__ == "__main__":
