@@ -1,0 +1,41 @@
+# Huisstijl HvA: lichte en donkere modus.
+# Gebruikers kiezen via het menu rechtsboven (⋮ > Settings > Theme);
+# standaard volgt de app de instelling van het apparaat.
+
+[theme]
+font = "Open Sans:https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700&display=swap"
+
+[theme.light]
+base = "light"
+primaryColor = "#25167A"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F3F9"
+textColor = "#1A1A1A"
+linkColor = "#25167A"
+borderColor = "#E3E1EE"
+
+[theme.light.sidebar]
+backgroundColor = "#F4F3F9"
+secondaryBackgroundColor = "#E8E5F4"
+textColor = "#25167A"
+primaryColor = "#25167A"
+borderColor = "#D6D1EC"
+
+[theme.dark]
+base = "dark"
+primaryColor = "#A99BFF"
+backgroundColor = "#110D26"
+secondaryBackgroundColor = "#1E1844"
+textColor = "#ECEAF6"
+linkColor = "#B9AEFF"
+borderColor = "#2E2760"
+
+[theme.dark.sidebar]
+backgroundColor = "#1A1240"
+secondaryBackgroundColor = "#2A2160"
+textColor = "#FFFFFF"
+primaryColor = "#FFFFFF"
+borderColor = "#3A2F86"
+
+[server]
+maxUploadSize = 50
