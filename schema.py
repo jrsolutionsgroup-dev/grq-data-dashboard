@@ -125,6 +125,24 @@ TABLES = {
             ("Note", "note", "Note", "text"),
         ],
     },
+    # Optioneel tabblad: historische passagiersdata GRQ voor de bestemmingen uit Proposal Investigation.
+    # Wordt gevuld door historic.py (of door het historische bestand in de app te uploaden).
+    "historic_grq": {
+        "sheet": "Historic GRQ",
+        "title": "Historic GRQ (optioneel)",
+        "optional": True,
+        "columns": [
+            ("Destination", "destination", "Destination", "text"),
+            ("Year", "year", "Year", "int"),
+            ("Name", "name", "Name", "text"),
+            ("Pax incl. transit", "pax", "Pax incl. transit", "real"),
+            ("Pax ex transit", "pax_ex_transit", "Pax ex transit", "real"),
+            ("Transit", "transit", "Transit", "real"),
+            ("Flights", "flights", "Flights", "real"),
+            ("Load factor", "load_factor", "Load factor", "real"),
+            ("Sheet", "sheet", "Sheet", "text"),
+        ],
+    },
 }
 
 SQL_TYPES = {"text": "TEXT", "int": "INTEGER", "real": "REAL", "time": "TEXT"}

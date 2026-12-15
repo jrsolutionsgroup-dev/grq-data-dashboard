@@ -5,6 +5,7 @@ Start lokaal met:  streamlit run app.py
 """
 
 import io
+import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -15,6 +16,7 @@ import streamlit as st
 import build_db
 from db import ensure_tables, read_table, run_select, write_table
 from schema import TABLES, col_types, labels
+import historic
 import leakage
 from scoring import DEFAULT_SETTINGS, TAX_YEAR, Settings, builtin_available, compute_scores
 
@@ -160,29 +162,42 @@ het tabblad, dan is alles weer leeg.
 DB = Path(DB)
 ensure_tables(DB)  # database van een eerdere versie van de app aanvullen
 
-# Optioneel: Schiphol-leakage-bestand. Vervangt het tabblad 'Schiphol Leakage' uit de test-Excel.
-leak_up = st.sidebar.file_uploader("Schiphol leakage-Excel (optioneel)", type=["xlsx"], key="leak_upload",
-                                   help="Alleen de bestemmingen uit Proposal Investigation worden overgenomen. "
-                                        "Zonder dit bestand gebruikt de app het tabblad Schiphol Leakage uit je "
-                                        "test-Excel, als dat er is.")
-leak_key = (str(DB), leak_up.file_id if leak_up is not None else None)
-if leak_up is not None and st.session_state.get("leak_key") != leak_key:
-    try:
-        props = read_table("proposal_investigation", DB)
-        df_leak, leak_report = leakage.extract_for_proposals(
-            leakage.parse_workbook(io.BytesIO(leak_up.getvalue())), props)
-        write_table("schiphol_leakage", leakage.to_db_frame(df_leak), DB)
-        st.session_state.update(leak_key=leak_key, leak_report=leak_report, leak_source=leak_up.name)
-    except Exception as e:
-        st.session_state.update(leak_key=leak_key, leak_report=None, leak_source=None)
-        st.sidebar.error(f"Kon het leakage-bestand niet inlezen: {e}")
-elif leak_up is None and st.session_state.get("leak_source"):
-    # Leakage-bestand verwijderd: terug naar het tabblad uit de test-Excel
-    try:
-        build_db.build_table(io.BytesIO(uploaded.getvalue()), DB, "schiphol_leakage")
-    except Exception:
-        write_table("schiphol_leakage", pd.DataFrame(), DB)
-    st.session_state.update(leak_key=None, leak_report=None, leak_source=None)
+# Optionele losse bestanden. Vervangen het bijbehorende tabblad uit de test-Excel zolang ze in de
+# uploader staan; alleen bestemmingen uit Proposal Investigation worden overgenomen.
+EXTRA_UPLOADS = {
+    "leak": {"label": "Schiphol leakage-Excel (optioneel)", "table": "schiphol_leakage", "module": leakage,
+             "help": "Schiphol Continu Onderzoek (True OD). Zonder dit bestand gebruikt de app het tabblad "
+                     "Schiphol Leakage uit je test-Excel, als dat er is."},
+    "hist": {"label": "Historische GRQ-data (optioneel)", "table": "historic_grq", "module": historic,
+             "help": "Historische passagiersdata van Groningen Airport. Zonder dit bestand gebruikt de app het "
+                     "tabblad Historic GRQ uit je test-Excel, als dat er is."},
+}
+
+
+def handle_extra_upload(key: str, cfg: dict) -> None:
+    up = st.sidebar.file_uploader(cfg["label"], type=["xlsx"], key=f"{key}_upload", help=cfg["help"])
+    state_key = (str(DB), up.file_id if up is not None else None)
+    if up is not None and st.session_state.get(f"{key}_key") != state_key:
+        try:
+            props = read_table("proposal_investigation", DB)
+            mod = cfg["module"]
+            df, report = mod.extract_for_proposals(mod.parse_workbook(io.BytesIO(up.getvalue())), props)
+            write_table(cfg["table"], mod.to_db_frame(df), DB)
+            st.session_state.update({f"{key}_key": state_key, f"{key}_report": report, f"{key}_source": up.name})
+        except Exception as e:
+            st.session_state.update({f"{key}_key": state_key, f"{key}_report": None, f"{key}_source": None})
+            st.sidebar.error(f"Kon {up.name} niet inlezen: {e}")
+    elif up is None and st.session_state.get(f"{key}_source"):
+        # Bestand verwijderd: terug naar het tabblad uit de test-Excel
+        try:
+            build_db.build_table(io.BytesIO(uploaded.getvalue()), DB, cfg["table"])
+        except Exception:
+            write_table(cfg["table"], pd.DataFrame(), DB)
+        st.session_state.update({f"{key}_key": None, f"{key}_report": None, f"{key}_source": None})
+
+
+for _key, _cfg in EXTRA_UPLOADS.items():
+    handle_extra_upload(_key, _cfg)
 
 
 # ---------- hulpfuncties ----------
@@ -306,7 +321,7 @@ def score_chart(scores: pd.DataFrame) -> None:
 # ---------- navigatie ----------
 
 st.sidebar.markdown("### Navigatie")
-page = st.sidebar.radio("Pagina", ["Overzicht", "Route Potential Score", "Schiphol Leakage", "Tabellen", "SQL-query", "Export", "Instellingen"],
+page = st.sidebar.radio("Pagina", ["Overzicht", "Route Potential Score", "Schiphol Leakage", "Historische vergelijking", "Tabellen", "SQL-query", "Export", "Instellingen"],
                         label_visibility="collapsed")
 st.sidebar.caption("Licht of donker: menu ⋮ rechtsboven › Settings › Theme")
 
@@ -568,6 +583,129 @@ elif page == "Schiphol Leakage":
         absent = sorted(set(props) - set(view["destination"]))
         if absent:
             st.caption("Geen leakage-data voor: " + ", ".join(absent))
+
+elif page == "Historische vergelijking":
+    import altair as alt
+    banner("Historische vergelijking", "MKmetric-voorspelling naast de werkelijke passagiersaantallen van GRQ")
+    hist = read_table("historic_grq", DB)
+    props = read_table("proposal_investigation", DB).dropna(subset=["arrival"])
+    lf = read_table("estimated_loadfactors", DB)
+    leak = read_table("schiphol_leakage", DB)
+    source = st.session_state.get("hist_source") or "tabblad Historic GRQ in " + st.session_state.source
+    if hist.empty:
+        st.info("Er is geen historische data. Upload de historische GRQ-data in de zijbalk, of voeg een tabblad "
+                "**Historic GRQ** toe aan je Excel.")
+    else:
+        st.caption(f"Bron historisch: {source}. Alleen bestemmingen uit Proposal Investigation. "
+                   "Voorspelling: tabblad Estimated Loadfactors (MKmetric).")
+
+        def codes_in(route) -> set:
+            return set(re.findall(r"\b[A-Z]{3}\b", str(route or "").upper()))
+
+        rows = []
+        for _, p in props.drop_duplicates("arrival").iterrows():
+            code = str(p["arrival"]).strip().upper()
+            h = hist[hist["destination"] == code].dropna(subset=["pax"]).sort_values("year")
+            f = lf[lf["route"].map(lambda r: code in codes_in(r))]
+            fr = f.iloc[0] if len(f) else None
+            pre = h[h["year"] <= 2019]
+            peak = h.loc[h["pax"].idxmax()] if len(h) else None
+            lk = leak[(leak["destination"] == code) & (leak["type"] == leakage.TYPE_AIRPORT)].sort_values("year")
+            rows.append({
+                "destination": code, "city": p.get("city"), "pax_type": p.get("pax_type"),
+                "forecast_pax": None if fr is None else fr["all_pax"],
+                "forecast_local": None if fr is None else fr["local_pax"],
+                "forecast_slf": None if fr is None else fr["slf_pct"],
+                "forecast_flights": None if fr is None else fr["flights"],
+                "hist_years": f"{int(h['year'].min())}–{int(h['year'].max())} ({len(h)} jaar)" if len(h) else None,
+                "hist_peak": None if peak is None else peak["pax"],
+                "hist_peak_year": None if peak is None else int(peak["year"]),
+                "hist_avg": h["pax"].mean() if len(h) else None,
+                "hist_last_pre_covid": pre["pax"].iloc[-1] if len(pre) else None,
+                "hist_ex_transit_peak": h["pax_ex_transit"].max() if len(h) else None,
+                "hist_lf": (h["load_factor"].dropna() * 100).mean() if h["load_factor"].notna().any() else None,
+                "leak_latest": lk["total_ow"].iloc[-1] if len(lk) else None,
+                "leak_year": int(lk["year"].iloc[-1]) if len(lk) else None,
+            })
+        comp = pd.DataFrame(rows)
+        comp["ratio_peak"] = comp["forecast_pax"] / comp["hist_peak"] * 100
+
+        cols = st.columns(min(len(comp), 4) or 1)
+        for i, r in comp.head(4).iterrows():
+            if pd.notna(r["hist_peak"]) and pd.notna(r["forecast_pax"]):
+                delta = f"{r['forecast_pax'] / r['hist_peak'] * 100 - 100:+.0f}% t.o.v. piek {int(r['hist_peak_year'])}"
+                cols[i].metric(f"{r['destination']} · voorspelling", f"{r['forecast_pax']:,.0f}".replace(",", "."),
+                               delta=delta, delta_color="off")
+            elif pd.notna(r["forecast_pax"]):
+                cols[i].metric(f"{r['destination']} · voorspelling (geen historische data)",
+                               f"{r['forecast_pax']:,.0f}".replace(",", "."))
+
+        st.subheader("Passagiers per jaar: historisch en voorspeld")
+        h_plot = hist[hist["destination"].isin(comp["destination"])].dropna(subset=["pax"])
+        if len(h_plot):
+            colors = LINE_PALETTE[: comp["destination"].nunique()]
+            scale = alt.Scale(domain=list(comp["destination"]), range=colors)
+            lines = alt.Chart(h_plot).mark_line(point=True).encode(
+                x=alt.X("year:Q", title=None, axis=alt.Axis(format="d", tickMinStep=1),
+                        scale=alt.Scale(zero=False)), y=alt.Y("pax:Q", title="Passagiers per jaar"),
+                color=alt.Color("destination:N", scale=scale, title="Bestemming"),
+                tooltip=["destination", "year", alt.Tooltip("pax:Q", format=",.0f", title="Pax incl. transit")])
+            fc = comp.dropna(subset=["forecast_pax"])
+            rules = alt.Chart(fc).mark_rule(strokeDash=[6, 4], strokeWidth=2).encode(
+                y="forecast_pax:Q", color=alt.Color("destination:N", scale=scale),
+                tooltip=["destination", alt.Tooltip("forecast_pax:Q", format=",.0f", title="Voorspelling MKmetric")])
+            st.altair_chart((lines + rules).properties(height=360), use_container_width=True)
+            st.caption("Doorgetrokken lijn: werkelijke passagiers GRQ (incl. transit). "
+                       "Stippellijn: voorspelling MKmetric (All pax, Estimated Loadfactors).")
+
+        st.subheader("Vergelijking per bestemming")
+        st.dataframe(comp.dropna(axis=1, how="all"), hide_index=True, width="stretch", column_config={
+            "destination": "Bestemming", "city": "City", "pax_type": "PAX Type",
+            "forecast_pax": st.column_config.NumberColumn("Voorspelling pax", format="%d"),
+            "forecast_local": st.column_config.NumberColumn("Voorspelling local", format="%d"),
+            "forecast_slf": st.column_config.NumberColumn("Voorspelling SLF %", format="%.1f"),
+            "forecast_flights": st.column_config.NumberColumn("Voorspelling vluchten", format="%d"),
+            "hist_years": "Historische jaren",
+            "hist_peak": st.column_config.NumberColumn("Historisch piek", format="%d"),
+            "hist_peak_year": st.column_config.NumberColumn("Piekjaar", format="%d"),
+            "hist_avg": st.column_config.NumberColumn("Historisch gemiddeld", format="%d"),
+            "hist_last_pre_covid": st.column_config.NumberColumn("Laatste t/m 2019", format="%d"),
+            "hist_ex_transit_peak": st.column_config.NumberColumn("Piek ex transit", format="%d"),
+            "hist_lf": st.column_config.NumberColumn("Historisch LF %", format="%.1f"),
+            "leak_latest": st.column_config.NumberColumn("Schiphol-leakage", format="%d"),
+            "leak_year": st.column_config.NumberColumn("Leakage-jaar", format="%d"),
+            "ratio_peak": st.column_config.NumberColumn("Voorspelling / piek %", format="%.0f"),
+        })
+        no_hist = comp.loc[comp["hist_peak"].isna(), "destination"].tolist()
+        if no_hist:
+            st.info("Geen historische data voor: " + ", ".join(no_hist) + ".")
+
+        with st.expander("Waar moet je op letten bij deze vergelijking?"):
+            st.markdown("""
+- **Definities verschillen.** Historisch zijn de werkelijke passagiers van GRQ op de route
+  (*Pax incl. transit*, alle richtingen samen). De voorspelling is *All pax* uit MKmetric
+  (Estimated Loadfactors). Controleer of beide over dezelfde periode en dezelfde richtingen gaan.
+- **Transit is iets anders dan transfer.** Transit-passagiers blijven aan boord bij een tussenstop.
+  MKmetric's *Transfer pax* stappen over op een andere vlucht. Vergelijk daarom *Piek ex transit*
+  met *Voorspelling local*.
+- **Andere omstandigheden.** De historische cijfers horen bij een andere maatschappij, een ander
+  toestel, een andere frequentie en een ander seizoen. 2020 en 2021 zijn door COVID niet representatief.
+- **Schiphol-leakage** laat zien hoeveel passagiers uit de catchment nu via Schiphol naar deze
+  bestemming vliegen (one-way). Dat is de markt die GRQ zou kunnen terugwinnen.
+""")
+
+        st.subheader("Historische gegevens")
+        hist_view = hist[hist["destination"].isin(comp["destination"])].drop(columns="id").dropna(axis=1, how="all")
+        st.dataframe(hist_view, hide_index=True,
+                     width="stretch", column_config={
+                         **labels("historic_grq"),
+                         "year": st.column_config.NumberColumn("Year", format="%d"),
+                         "pax": st.column_config.NumberColumn("Pax incl. transit", format="%d"),
+                         "pax_ex_transit": st.column_config.NumberColumn("Pax ex transit", format="%d"),
+                         "transit": st.column_config.NumberColumn("Transit", format="%d"),
+                         "flights": st.column_config.NumberColumn("Flights", format="%d"),
+                         "load_factor": st.column_config.NumberColumn("Load factor", format="%.3f"),
+                     })
 
 elif page == "Tabellen":
     table = st.sidebar.selectbox("Tabel", list(TABLES), format_func=lambda t: TABLES[t]["title"])

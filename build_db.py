@@ -15,7 +15,7 @@ import pandas as pd
 from db import connect, create_table, write_table
 from schema import TABLES
 
-OPTIONAL_COLUMNS = {"destination", "country", "tax_eur", "note"}  # mag ontbreken in de Excel; wordt dan afgeleid
+OPTIONAL_COLUMNS = {"destination", "country", "tax_eur", "note", "flights", "load_factor", "sheet"}  # mag ontbreken in de Excel; wordt dan afgeleid
 
 
 def _key(name) -> str:

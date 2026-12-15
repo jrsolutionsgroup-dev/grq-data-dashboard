@@ -13,7 +13,7 @@ Open Sans), met lichte en donkere modus. By JR Aviation Solutions.
 1. Open de app en klik in de zijbalk op **Upload**. Kies je Excel-bestand (.xlsx).
 2. Het bestand moet deze tabbladen hebben (hoofdletters en spaties maken niet uit):
    *Proposal Investigation, Airport Choice, Route Competitors, Surface Leakage,
-   Weighted Connectivity, Estimated Loadfactors%*, en optioneel *Airports* en *Schiphol Leakage*.
+   Weighted Connectivity, Estimated Loadfactors%*, en optioneel *Airports*, *Schiphol Leakage* en *Historic GRQ*.
    Download **Leeg sjabloon** in de zijbalk voor de juiste kolomkoppen.
 3. Ontbreekt een tabblad of kolom, dan meldt de app dat en blijft dat onderdeel leeg.
 
@@ -125,6 +125,36 @@ niet mee in de Route Potential Score.
 leakage-bestand en een test-Excel met het tabblad *Schiphol Leakage* niet in een openbare
 GitHub-repository.
 
+## Historische vergelijking
+
+De pagina **Historische vergelijking** legt de voorspelling van MKmetric (tabblad *Estimated
+Loadfactors*: All pax, Local pax, SLF, vluchten) naast de werkelijke passagiersaantallen van GRQ op
+dezelfde bestemming. Alleen bestemmingen uit Proposal Investigation worden meegenomen.
+
+- Per bestemming: de voorspelling, de historische piek (met jaar), het gemiddelde, het laatste jaar
+  t/m 2019 (vóór COVID), de piek *ex transit*, en de meest recente Schiphol-leakage.
+- Grafiek: historische passagiers per jaar (lijn) met de voorspelling als stippellijn.
+- Let op: historisch is *Pax incl. transit* (alle richtingen), de voorspelling is MKmetric *All pax*.
+  Transit (aan boord blijven bij een tussenstop) is iets anders dan transfer (overstappen).
+  De historische cijfers horen bij een andere maatschappij, een ander toestel en een andere frequentie.
+
+Het bronbestand bestaat uit blokken met een titel met IATA-code (*Malaga (AGP)* of *Antalya - AYT*),
+een kopregel (*Jaar*, *Pax*, …) en per jaar een rij. `historic.py` leest dat in, ook blokken
+zonder eigen kopregel. Maandtabellen worden overgeslagen.
+
+**Twee manieren om de historische data in te lezen:**
+1. **Tabblad *Historic GRQ* in je test-Excel.** Maak dat met
+   `python historic.py test.xlsx historisch.xlsx uitvoer.xlsx`.
+2. **Het historische bestand apart uploaden** via *Historische GRQ-data (optioneel)* in de zijbalk.
+
+## Losse bestanden uploaden
+
+In de zijbalk staan naast de hoofd-upload twee optionele uploadknoppen: *Schiphol leakage-Excel*
+en *Historische GRQ-data*. Een los geüpload bestand gaat voor op het tabblad in je test-Excel,
+zolang het in de uploader staat. Haal je het weg, dan gebruikt de app weer het tabblad uit je
+test-Excel (of niets, als dat tabblad er niet is). Upload eerst je test-Excel: de losse bestanden
+worden gefilterd op de bestemmingen uit Proposal Investigation.
+
 ## Wat er bij het inlezen gebeurt
 
 - Kolomnamen worden omgezet naar `kleine_letters_met_underscores`.
@@ -142,6 +172,7 @@ GitHub-repository.
 | `build_db.py` | Zet een Excel-bestand om naar een SQLite-database |
 | `db.py` | Lezen en schrijven van de database |
 | `leakage.py` | Inlezen van de Schiphol-leakage en aanvullen van test.xlsx |
+| `historic.py` | Inlezen van de historische GRQ-data en aanvullen van test.xlsx |
 | `assets/` | HvA-logo in wit en paars, en `airports.csv` met luchthavencoördinaten |
 | `.streamlit/config.toml` | Kleuren en lettertype, licht en donker |
 
