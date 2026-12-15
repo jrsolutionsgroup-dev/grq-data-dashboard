@@ -36,8 +36,9 @@ def is_dark() -> bool:
         return False
 
 
-st.set_page_config(page_title="GRQ Route Database | HvA", page_icon=str(ASSETS / "favicon.svg"),
-                   layout="wide")
+FAVICON = ASSETS / "favicon.svg"
+st.set_page_config(page_title="GRQ Route Database | HvA",
+                   page_icon=str(FAVICON) if FAVICON.exists() else "✈️", layout="wide")
 
 # ---------- taal ----------
 
@@ -109,7 +110,10 @@ h1, h2, h3 {{ color: light-dark({HVA_PAARS}, #CFC8FF); font-weight: 700; letter-
 def logo_html(width: int = 230) -> str:
     """HvA-logo als vector-masker in de tekstkleur van de zijbalk: paars op licht, wit op donker."""
     import base64
-    svg = (ASSETS / "hva-logo.svg").read_bytes()
+    path = ASSETS / "hva-logo.svg"
+    if not path.exists():  # logo ontbreekt: naam als tekst tonen in plaats van vastlopen
+        return '<p style="font-weight:700;font-size:1.3rem;line-height:1.2;margin:0 0 .5rem">Hogeschool<br>van Amsterdam</p>'
+    svg = path.read_bytes()
     uri = "data:image/svg+xml;base64," + base64.b64encode(svg).decode()
     ratio = 588 / 2720
     return (f'<div class="hva-logo" role="img" aria-label="Hogeschool van Amsterdam" style="width:{width}px;'
