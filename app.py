@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 
 import build_db
-from db import read_table, run_select, write_table
+from db import ensure_tables, read_table, run_select, write_table
 from schema import TABLES, col_types, labels
 import leakage
 from scoring import DEFAULT_SETTINGS, TAX_YEAR, Settings, builtin_available, compute_scores
@@ -158,6 +158,7 @@ het tabblad, dan is alles weer leeg.
     st.stop()
 
 DB = Path(DB)
+ensure_tables(DB)  # database van een eerdere versie van de app aanvullen
 
 # Optioneel: Schiphol-leakage-bestand. Vervangt het tabblad 'Schiphol Leakage' uit de test-Excel.
 leak_up = st.sidebar.file_uploader("Schiphol leakage-Excel (optioneel)", type=["xlsx"], key="leak_upload",
